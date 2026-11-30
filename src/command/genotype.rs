@@ -19,7 +19,7 @@ use crate::{
         distr::WithQuantile,
     },
     seq::{
-        self, interv, recruit, minim_div, hint_vcf,
+        self, interv, recruit, minim_div,
         Interval,
         paf::{PafFile, PafParseResult},
         fastx::{self, FastxRead, SingleRecord},
@@ -29,6 +29,9 @@ use crate::{
         kmers::Kmer,
         counts::{KmerCount, KmerCounts},
         transfer::HapAlns,
+    },
+    var::{
+        hint_vcf,
     },
     bg::{
         TECHNOLOGIES, BgDistr, Technology, SequencingInfo,

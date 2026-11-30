@@ -15,9 +15,11 @@ use htslib::{
 use crate::{
     err::{error, Error},
     algo::bisect,
+    seq::interv::ReferenceRegion,
 };
 use super::{
-    interv::ReferenceRegion,
+    GQ_TAG, PS_TAG, SmallVec2,
+    Variant,
 };
 
 #[derive(Clone, Debug)]
@@ -37,163 +39,11 @@ impl Default for Params {
     }
 }
 
-const GQ_TAG: &'static [u8; 2] = b"GQ";
-const PS_TAG: &'static [u8; 2] = b"PS";
-
-#[inline]
-fn has_unkown_allele(gt: &Genotype) -> bool {
-    gt.iter().copied().any(|allele| matches!(allele, GenotypeAllele::UnphasedMissing | GenotypeAllele::PhasedMissing))
-}
-
-/// Obtains genotype quality from the record, if present, otherwise returns 0.
-fn get_gq(record: &Record, sample_id: usize, gq_type: bcf::header::TagType) -> crate::Result<i32> {
-    Ok(if gq_type == bcf::header::TagType::Integer {
-        record.format(GQ_TAG).integer()?[sample_id].get(0).copied()
-    } else {
-        record.format(GQ_TAG).float()?[sample_id].get(0).map(|&x| x as i32)
-    }.unwrap_or(0))
-}
-
-/// Returns the phase set of the sample, if present.
-fn get_ps(record: &Record, sample_id: usize) -> Option<i32> {
-    record.format(PS_TAG).integer().ok()?
-        .get(sample_id)?
-        .first()
-        .copied()
-        .filter(|x| *x >= i32::MIN + 1) // According to some sources, this can happen on missing entries (PS=.)
-}
-
-/// Growable vector with 2 elements on stack.
-type SmallVec2<T> = SmallVec<[T; 2]>;
-
-/// Wrapper around a record with additional helpful information.
-#[derive(Clone, Debug)]
-struct HeavyRecord {
-    start: u32,
-    end: u32,
-    record: Option<Record>,
-    genotype: Option<Genotype>,
-    haplotypes: SmallVec2<Vec<u8>>,
-    genotype_qual: i32,
-    phase_block: Option<i32>,
-    phased: bool,
-    homozygous: bool,
-    all_reference: bool,
-}
-
-impl HeavyRecord {
-    fn from_record(
-        record: Record,
-        sample_id: usize,
-        gq_type: bcf::header::TagType,
-        has_ps: bool,
-        ploidy: usize,
-        warn_ploidy: &mut bool,
-    ) -> crate::Result<Option<Self>> {
-        let genotype = record.genotypes()?.get(sample_id);
-        if has_unkown_allele(&genotype) { return Ok(None) };
-        if genotype.len() != ploidy {
-            if *warn_ploidy {
-                log::warn!("hint-vcf contains variants of different ploidy, skipping this variant.");
-                *warn_ploidy = false;
-            }
-            return Ok(None);
-        }
-
-        let alleles = record.alleles();
-        let mut haplotypes: SmallVec2<Vec<u8>> = SmallVec::new();
-        let allele_ix0 = genotype[0].index().unwrap();
-        let mut homozygous = true;
-        let mut phased = true;
-        for &allele_ix in genotype.iter() {
-            phased &= matches!(allele_ix, GenotypeAllele::Phased(_));
-            let allele_ix = allele_ix.index().unwrap();
-            homozygous &= allele_ix == allele_ix0;
-            haplotypes.push(alleles[allele_ix as usize].to_vec());
-        };
-        let all_reference = homozygous && allele_ix0 == 0;
-
-        let genotype_qual = get_gq(&record, sample_id, gq_type)?;
-        let phase_block = (has_ps && phased).then(|| get_ps(&record, sample_id)).flatten();
-        Ok(Some(Self {
-            start: record.pos() as u32,
-            end: record.end() as u32,
-            record: Some(record),
-            genotype: Some(genotype),
-            haplotypes, genotype_qual, phase_block, phased, homozygous, all_reference,
-        }))
-    }
-
-    fn from_locityper_rec(record: Record) -> Self {
-        let genotype = record.genotypes().expect("Undefined genotype").get(0);
-        let alleles = record.alleles();
-        let mut haplotypes: SmallVec2<Vec<u8>> = SmallVec::new();
-        let allele_ix0 = genotype[0].index().unwrap();
-        let mut homozygous = true;
-        for &allele_ix in genotype.iter() {
-            let allele_ix = allele_ix.index().unwrap();
-            homozygous &= allele_ix == allele_ix0;
-            haplotypes.push(alleles[allele_ix as usize].to_vec());
-        };
-        assert!(!homozygous || allele_ix0 != 0, "Locityper variants should not be all-reference");
-        Self {
-            start: record.pos() as u32,
-            end: record.end() as u32,
-            record: Some(record),
-            genotype: Some(genotype),
-            genotype_qual: 0,
-            phase_block: None,
-            phased: true,
-            all_reference: false,
-            haplotypes, homozygous,
-        }
-    }
-
-    fn from_haplotypes(
-        start: u32,
-        end: u32,
-        genotype_qual: i32,
-        haplotypes: SmallVec2<Vec<u8>>,
-    ) -> Self {
-        let hap0 = haplotypes.first().unwrap();
-        let homozygous = haplotypes[1..].iter().all(|hap| hap == hap0);
-        Self {
-            record: None,
-            genotype: None,
-            phase_block: None,
-            all_reference: false,
-            phased: true,
-            start, end, haplotypes, genotype_qual, homozygous,
-        }
-    }
-
-    fn record(&self) -> &Record {
-        self.record.as_ref().expect("Record must be defined")
-    }
-
-    fn genotype(&self) -> &Genotype {
-        self.genotype.as_ref().expect("Genotype must be defined")
-    }
-}
-
-impl Display for HeavyRecord {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{}-{} ", self.start + 1, self.end)?;
-        for (i, hap) in self.haplotypes.iter().enumerate() {
-            if i > 0 {
-                f.write_str(" | ")?;
-            }
-            f.write_str(std::str::from_utf8(hap).unwrap())?;
-        }
-        write!(f, " (GQ {})", self.genotype_qual)
-    }
-}
-
 /// Variants, groupped into blocks.
 /// Variants from the same block are phased in respect to each other.
 #[derive(Clone, Debug)]
 pub struct VarBlocks {
-    variants: Vec<HeavyRecord>,
+    variants: Vec<Variant>,
     /// A block `i` combines variants `blocks[i].0..blocks[i].1`.
     /// During block construction there should always at least one (potentially empty) block.
     blocks: Vec<(usize, usize)>,
@@ -236,7 +86,7 @@ impl VarBlocks {
     }
 
     #[inline]
-    fn push_variant(&mut self, var: HeavyRecord) {
+    fn push_variant(&mut self, var: Variant) {
         self.variants.push(var);
         self.blocks.last_mut().unwrap().1 = self.variants.len();
     }
@@ -284,9 +134,9 @@ impl<'a> RefSeq<'a> {
 
 /// Process cluster of overlapping variants.
 /// This skips homozygous reference variants,
-/// and constructs `HeavyRecord`s with consensus sequences for each non-overlapping region.
+/// and constructs `Variant`s with consensus sequences for each non-overlapping region.
 fn process_cluster(
-    records: &[HeavyRecord],
+    variants: &[Variant],
     ref_seq: RefSeq,
     blocks: &mut VarBlocks,
     min_gq: i32,
@@ -311,7 +161,17 @@ fn process_cluster(
         *effect_end = pos;
     }
 
-    let mut start = records[0].start;
+    #[inline]
+    fn construct_variant(start: u32, end: u32, genotype_qual: i32, ref_seq: RefSeq, haplotypes: &[Vec<u8>]) -> Variant {
+        let mut variant = Variant::new(start, end, ref_seq.get(start, end).to_vec());
+        for hap in haplotypes {
+            variant.add_haplotype(hap, true);
+        }
+        variant.set_genotype_qual(genotype_qual);
+        variant
+    }
+
+    let mut start = variants[0].start();
     let mut ends: SmallVec2<u32> = smallvec![start; ploidy];
     let mut max_end = start;
     // Reference start + alt length.
@@ -319,11 +179,11 @@ fn process_cluster(
     let mut haplotypes: SmallVec2<Vec<u8>> = smallvec![Vec::new(); ploidy];
     let mut genotype_qual = i32::MAX;
 
-    for record in records {
-        if record.all_reference { continue };
+    for variant in variants {
+        if variant.homozygous_reference() { continue };
 
-        let curr_start = record.start;
-        let curr_end = record.end;
+        let curr_start = variant.start();
+        let curr_end = variant.end();
         if start == max_end {
             // Between last recorded variant and this position there was no variation, moving start position.
             reset_positions(curr_start, &mut start, &mut ends, &mut max_end, &mut effect_end);
@@ -331,11 +191,9 @@ fn process_cluster(
             // There is a reference gap between haplotypes, splitting into multiple variants.
             if genotype_qual >= min_gq && effect_end - start <= max_len {
                 extend_haplotypes(&mut haplotypes, &mut ends, max_end, ref_seq);
-                blocks.push_variant(HeavyRecord::from_haplotypes(start, max_end, genotype_qual,
-                    std::mem::replace(&mut haplotypes, smallvec![Vec::new(); ploidy])));
-            } else {
-                haplotypes.iter_mut().for_each(Vec::clear);
+                blocks.push_variant(construct_variant(start, max_end, genotype_qual, ref_seq, &haplotypes));
             }
+            haplotypes.iter_mut().for_each(Vec::clear);
             reset_positions(curr_start, &mut start, &mut ends, &mut max_end, &mut effect_end);
             genotype_qual = i32::MAX;
         } else {
@@ -345,11 +203,9 @@ fn process_cluster(
             effect_end = effect_end.max(curr_start);
         }
 
-        genotype_qual = genotype_qual.min(record.genotype_qual);
-        for (&allele, allele_seq, end, hap) in
-            itertools::izip!(record.genotype().iter(), &record.haplotypes, &mut ends, &mut haplotypes) {
-            let i = allele.index().unwrap() as usize;
-            if i != 0 {
+        genotype_qual = genotype_qual.min(variant.genotype_qual());
+        for (allele_ix, end, hap) in itertools::izip!(variant.genotype_iter(), &mut ends, &mut haplotypes) {
+            if allele_ix != 0 {
                 if *end != curr_start {
                     log::warn!("Cannot reconcile overlapping variants, skipping some this variant.");
                     reset_positions(curr_end, &mut start, &mut ends, &mut max_end, &mut effect_end);
@@ -357,6 +213,7 @@ fn process_cluster(
                     genotype_qual = i32::MAX;
                     break;
                 }
+                let allele_seq = &variant.alleles[allele_ix];
                 hap.extend_from_slice(allele_seq);
                 *end = curr_end;
                 max_end = max_end.max(curr_end);
@@ -366,7 +223,7 @@ fn process_cluster(
     }
     if start != max_end && genotype_qual >= min_gq && effect_end - start <= max_len {
         extend_haplotypes(&mut haplotypes, &mut ends, max_end, ref_seq);
-        blocks.push_variant(HeavyRecord::from_haplotypes(start, max_end, genotype_qual, haplotypes));
+        blocks.push_variant(construct_variant(start, max_end, genotype_qual, ref_seq, &haplotypes));
     }
 }
 
@@ -376,8 +233,8 @@ struct Cluster {
     connects_back: bool,
     /// Same with the next block.
     connects_forward: bool,
-    /// VCF record, genotype and genotype quality.
-    records: Vec<HeavyRecord>,
+    /// Overlapping variants in this cluster.
+    variants: Vec<Variant>,
 }
 
 impl Cluster {
@@ -386,18 +243,18 @@ impl Cluster {
             last_end: 0,
             connects_back: true,
             connects_forward: true,
-            records: Vec::new(),
+            variants: Vec::new(),
         }
     }
 
-    fn push(&mut self, record: HeavyRecord, current_phase_block: &mut Option<i32>) {
-        if !record.homozygous {
-            match (*current_phase_block, record.phase_block) {
+    fn push(&mut self, variant: Variant, current_phase_block: &mut Option<i32>) {
+        if !variant.homozygous() {
+            match (*current_phase_block, variant.phase_block()) {
                 (Some(curr_ps), Some(rec_ps)) => {
                     if curr_ps != rec_ps {
                         self.connects_back = false;
                         // If there is phase mismatch, connect forward only if this is the first variant of the cluster.
-                        self.connects_forward &= self.records.is_empty();
+                        self.connects_forward &= self.variants.is_empty();
                     }
                 }
                 (Some(_), None) => {
@@ -408,22 +265,21 @@ impl Cluster {
                     self.connects_back = false;
                 }
                 (None, None) => {
-                    self.connects_back &= record.phased;
-                    self.connects_forward &= record.phased;
+                    self.connects_back &= variant.phased;
+                    self.connects_forward &= variant.phased;
                 }
             }
-            *current_phase_block = record.phase_block;
+            *current_phase_block = variant.phase_block();
         }
-        let max_len = record.haplotypes.iter().map(|hap| hap.len()).max().unwrap();
-        self.last_end = self.last_end.max(record.end).max(record.start + max_len as u32);
-        self.records.push(record);
+        self.last_end = self.last_end.max(variant.start() + variant.max_len());
+        self.variants.push(variant);
     }
 
     #[inline]
     fn reset(&mut self) {
         self.connects_back = true;
         self.connects_forward = true;
-        self.records.clear();
+        self.variants.clear();
         // Do not reset last_end because they will be updated on push.
     }
 
@@ -435,8 +291,8 @@ impl Cluster {
         max_len: u32,
         ploidy: usize,
     ) {
-        let Some(first_record) = self.records.first() else { return };
-        if (first_record.start) < ref_region.start() || self.last_end > ref_region.end() {
+        let Some(first_variant) = self.variants.first() else { return };
+        if (first_variant.start()) < ref_region.start() || self.last_end > ref_region.end() {
             self.reset();
             return;
         }
@@ -444,13 +300,13 @@ impl Cluster {
         if !self.connects_back {
             blocks.new_block();
         }
-        if self.records.len() == 1 {
-            let record = self.records.pop().expect("Length is exactly 1");
-            if record.record().rlen() as u32 <= max_len && record.genotype_qual >= min_gq {
-                blocks.push_variant(record);
+        if self.variants.len() == 1 {
+            let variant = self.variants.pop().expect("Length is exactly 1");
+            if variant.max_len() <= max_len && variant.genotype_qual() >= min_gq {
+                blocks.push_variant(variant);
             }
         } else {
-            process_cluster(&self.records, ref_seq, blocks, min_gq, max_len, ploidy);
+            process_cluster(&self.variants, ref_seq, blocks, min_gq, max_len, ploidy);
         }
         if !self.connects_forward {
             blocks.new_block();
@@ -547,11 +403,14 @@ impl HintVcf {
         let params = self.params.clone();
         let ref_seq = RefSeq::new(ref_region.start(), ref_seq);
         let mut phase_block = None;
-        let mut warn_ploidy = true;
+        let mut incorrect_ploidy = 0;
+        let mut missing_seq = 0;
+        let mut symbolic_alleles = 0;
 
         for item in self.vcf.records() {
             let record = item.map_err(|e| error!(ParsingError, "Error parsing VCF file ({})", e))?;
-            let Some(record) = HeavyRecord::from_record(record, sample_id, gq_type, has_ps, ploidy, &mut warn_ploidy)?
+            let Some(record) = Variant::from_record(&record, sample_id, gq_type, has_ps, ploidy,
+                    &mut incorrect_ploidy, &mut missing_seq, &mut symbolic_alleles)?
                 else { continue };
             if cluster.last_end <= record.start {
                 cluster.save(&mut blocks, ref_region, ref_seq, params.min_gq, params.max_len, ploidy);
@@ -560,6 +419,12 @@ impl HintVcf {
         }
         cluster.save(&mut blocks, ref_region, ref_seq, params.min_gq, params.max_len, ploidy);
         blocks.pop_last_if_empty();
+
+        if incorrect_ploidy > 0 || missing_seq > 0 || symbolic_alleles > 0 {
+            log::warn!(
+                "    skipped hint-vcf records: {} (incorrect ploidy), {} (unknown nucleotides), {} (symbolic alleles)",
+                incorrect_ploidy, missing_seq, symbolic_alleles);
+        }
         eprintln!("{}", blocks);
         Ok(blocks)
     }
@@ -586,7 +451,7 @@ impl HintVcf {
 //     }
 // }
 
-// impl VarOrRec for HeavyRecord {
+// impl VarOrRec for Variant {
 //     #[inline]
 //     fn start(&self) -> u32 { self.start }
 
@@ -698,7 +563,7 @@ impl HintVcf {
 //         // Case 1: No Locityper records.
 //         new_records.extend(
 //             block_variants.iter()
-//                 .filter(|var| !var.all_reference)
+//                 .filter(|var| !var.homozygous_reference)
 //                 .map(|var| create_record(header, var.start, var.end, ref_seq, &var.haplotypes, block_ps))
 //         );
 //         return;

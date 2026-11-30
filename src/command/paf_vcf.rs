@@ -440,11 +440,11 @@ impl VarRanges {
         let mut hap_allele_ixs = IntMap::with_capacity_and_hasher(self.haplotypes.len(), Default::default());
         for (i, &(ref_start, ref_end)) in ref_ranges.iter().enumerate() {
             let mut var = Variant::new(shift + ref_start, shift + ref_end,
-                ref_seq[ref_start as usize..ref_end as usize].to_vec(), true);
+                ref_seq[ref_start as usize..ref_end as usize].to_vec());
             hap_allele_ixs.clear();
             for (&id, curr_ranges) in hap_ranges.iter() {
                 let Some((start, end)) = curr_ranges[i] else { continue };
-                let allele_ix = var.add_allele(&contig_set.get_seq(id)[start as usize..end as usize]);
+                let allele_ix = var.only_add_allele(&contig_set.get_seq(id)[start as usize..end as usize]);
                 hap_allele_ixs.insert(id, GenotypeAllele::Phased(allele_ix as i32));
             }
             if var.alleles().len() == 1 {
