@@ -22,20 +22,24 @@ impl Flag for On {
 }
 
 /// Compile-time option.
-pub trait Optional<T> : Copy {
+pub trait Optional<T> {
     type Flag : Flag;
 
     #[inline(always)]
-    fn flag(self) -> Self::Flag {
+    fn flag(&self) -> Self::Flag {
         Self::Flag::default()
     }
 
     #[inline(always)]
-    fn enabled(self) -> bool {
+    fn enabled(&self) -> bool {
         self.flag().enabled()
     }
 
     fn get(self) -> Option<T>;
+
+    fn get_ref(&self) -> Option<&T>;
+
+    fn get_mut(&mut self) -> Option<&mut T>;
 }
 
 impl<T> Optional<T> for Off {
@@ -43,14 +47,26 @@ impl<T> Optional<T> for Off {
 
     #[inline(always)]
     fn get(self) -> Option<T> { None }
+
+    #[inline(always)]
+    fn get_ref(&self) -> Option<&T> { None }
+
+    #[inline(always)]
+    fn get_mut(&mut self) -> Option<&mut T> { None }
 }
 
 #[derive(Clone, Copy)]
-pub struct With<T: Copy>(pub T);
+pub struct With<T>(pub T);
 
-impl<T: Copy> Optional<T> for With<T> {
+impl<T> Optional<T> for With<T> {
     type Flag = On;
 
     #[inline(always)]
     fn get(self) -> Option<T> { Some(self.0) }
+
+    #[inline(always)]
+    fn get_ref(&self) -> Option<&T> { Some(&self.0) }
+
+    #[inline(always)]
+    fn get_mut(&mut self) -> Option<&mut T> { Some(&mut self.0) }
 }

@@ -200,11 +200,11 @@ impl Variant {
         self.genotype.iter().map(|allele_ix| allele_ix.index().expect("Undefined allele") as usize)
     }
 
-    // /// Returns an iterator over allele sequences in the order specified by the genotype.
-    // #[inline]
-    // pub fn haplotypes(&self) -> impl Iterator<Item = &[u8]> {
-    //     self.genotype_iter().map(|allele_ix| &self.alleles[allele_ix])
-    // }
+    /// Returns an iterator over allele sequences in the order specified by the genotype.
+    #[inline]
+    pub fn haplotypes(&self) -> impl Iterator<Item = &[u8]> {
+        self.genotype_iter().map(|allele_ix| &self.alleles[allele_ix] as &[u8])
+    }
 
     #[inline]
     pub fn set_genotype_qual(&mut self, gq: i32) {

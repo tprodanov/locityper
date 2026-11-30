@@ -15,7 +15,10 @@ use htslib::{
 use crate::{
     err::{error, Error},
     algo::bisect,
-    seq::interv::ReferenceRegion,
+    seq::{
+        interv::ReferenceRegion,
+        wfa::Aligner,
+    },
 };
 use super::{
     GQ_TAG, PS_TAG, SmallVec2,
@@ -430,146 +433,90 @@ impl HintVcf {
     }
 }
 
-// trait VarOrRec {
-//     fn start(&self) -> u32;
+fn consensus_sequences<'a>(
+    variants: &[Variant],
+    ref_seq: RefSeq,
+    start: u32,
+    end: u32,
+    output: &mut [Vec<u8>],
+) {
+    let mut last_end = start;
+    output.iter_mut().for_each(Vec::clear);
+    for var in variants {
+        let between_seq = ref_seq.get(last_end, var.start());
+        for (consensus, hap) in itertools::izip!(output.iter_mut(), var.haplotypes()) {
+            consensus.extend_from_slice(between_seq);
+            consensus.extend_from_slice(hap);
+        }
+        last_end = var.end();
+    }
+    if last_end < end {
+        let between_seq = ref_seq.get(last_end, end);
+        for consensus in output {
+            consensus.extend_from_slice(between_seq);
+        }
+    }
+}
 
-//     fn end(&self) -> u32;
+/// Identify, which of the hint haplotypes is more similar to which of the Locityper haplotypes.
+/// Returns conversion: `conv[hint_haplotype] = locityper_haplotype`, if phasing is possible.
+fn phase_block(
+    block_variants: &[Variant],
+    locityper_variants: &[Variant],
+    ref_seq: RefSeq,
+    aligner: &Aligner,
+    backbone_k: u8,
+    ploidy: usize,
+    buffers: &mut (Vec<Vec<u8>>, Vec<(u32, u32)>),
+) -> Option<SmallVec2<usize>> {
+    // Returns None if there were no heterozygous variants, so there is nothing to phase.
+    let het_i = block_variants.iter().position(|var| !var.homozygous())?;
+    let het_j = block_variants.iter().rposition(|var| !var.homozygous()).unwrap();
+    let het_reg_variants = &block_variants[het_i..=het_j];
+    let mut het_start = het_reg_variants.first().unwrap().start();
+    let mut het_end = het_reg_variants.last().unwrap().end();
+    // Returns None if no Locityper variants in the heterozygous region.
+    let lt_i = locityper_variants.iter().position(|var| het_start < var.end())?;
+    let lt_j = locityper_variants.iter().rposition(|var| var.start() < het_end).unwrap();
+    if lt_i > lt_j {
+        return None;
+    }
+    let het_reg_lt_recs = &locityper_variants[lt_i..=lt_j];
+    het_start = het_start.min(locityper_variants.first().unwrap().start());
+    het_end = het_end.max(locityper_variants.last().unwrap().end());
 
-//     fn haplotypes(&self) -> impl Iterator<Item = &[u8]>;
-// }
+    let mut consensuses = &mut buffers.0;
+    consensus_sequences(het_reg_variants, ref_seq, het_start, het_end, &mut consensuses[..ploidy]);
+    consensus_sequences(&locityper_variants[lt_i..lt_j], ref_seq, het_start, het_end, &mut consensuses[ploidy..]);
+    let max_len = consensuses.iter().map(Vec::len).max().unwrap();
+    let mut kmer_matches = &mut buffers.1;
+    // for i in 0..ploidy {
+    //     for j in 0..ploidy {
+    //         if max_len < 3 * backbone_k as usize {
+    //             aligner.smart_align(entry1.seq, i1, n1, entry2.seq, j1, n2, With(max_gap), &mut cigar)
+    //         }
+    //     }
+    // }
+    todo!()
+}
 
-// impl VarOrRec for Variant {
-//     #[inline]
-//     fn start(&self) -> u32 { self.start }
-
-//     #[inline]
-//     fn end(&self) -> u32 { self.end }
-
-//     #[inline]
-//     fn haplotypes(&self) -> impl Iterator<Item = &[u8]> {
-//         self.haplotypes.iter().map(AsRef::as_ref)
-//     }
-// }
-
-// impl VarOrRec for Variant {
-//     #[inline]
-//     fn start(&self) -> u32 { self.start }
-
-//     #[inline]
-//     fn end(&self) -> u32 { self.end }
-
-//     #[inline]
-//     fn haplotypes(&self) -> impl Iterator<Item = &[u8]> {
-//         let alleles = self.record.alleles();
-//         self.genotype.iter()
-//             .map(move |allele_ix| alleles[allele_ix.index().expect("Undefined allele") as usize])
-//     }
-// }
-
-// fn consensus_sequence<'a>(
-//     ref_seq: RefSeq,
-//     start: u32,
-//     end: u32,
-//     variants: impl Iterator<Item = &'a Variant>,
-//     ploidy: usize,
-// ) -> SmallVec2<Vec<u8>> {
-//     let mut last_end = start;
-//     let mut consensuses: SmallVec2<Vec<u8>> = smallvec![Vec::new(); ploidy];
-//     for var in variants {
-//         let between_seq = ref_seq.get(last_end, var.start);
-//         for (consensus, hap) in itertools::izip!(&mut consensuses, &var.haplotypes) {
-//             consensus.extend_from_slice(between_seq);
-//             consensus.extend_from_slice(hap);
-//         }
-//         last_end = var.end;
-//     }
-//     if last_end < end {
-//         let between_seq = ref_seq.get(last_end, end);
-//         for consensus in &mut consensuses {
-//             consensus.extend_from_slice(between_seq);
-//         }
-//     }
-//     consensuses
-// }
-
-// fn create_record(
-//     header: &Arc<bcf::header::HeaderView>,
-//     start: u32,
-//     end: u32,
-//     ref_seq: RefSeq,
-//     hap_alleles: &[impl AsRef<[u8]>],
-//     phase_block: Option<i32>,
-// ) -> Record {
-//     let mut record = Record::new(Arc::clone(header));
-//     record.set_rid(Some(0));
-//     record.set_pos(i64::from(start));
-//     record.set_qual(60.0);
-
-//     let ref_allele = ref_seq.get(start, end);
-//     let mut alleles: SmallVec<[&[u8]; 3]> = smallvec![ref_allele];
-//     let mut genotype: SmallVec2<GenotypeAllele> = SmallVec::new();
-//     let phased = phase_block.is_some();
-//     for allele in hap_alleles {
-//         let allele = allele.as_ref();
-//         let allele_ix = alleles.iter().position(|&existing_allele| existing_allele == allele)
-//             .unwrap_or_else(|| {
-//                 alleles.push(allele);
-//                 alleles.len() - 1
-//             }) as i32;
-//         genotype.push(if phased { GenotypeAllele::Phased(allele_ix) } else { GenotypeAllele::Unphased(allele_ix) });
-//     }
-//     record.set_alleles(&alleles).expect("Failed to set alleles");
-//     record.push_genotypes(&genotype).expect("Failed to set genotype");
-//     if let Some(ps) = phase_block {
-//         record.push_format_integer(PS_TAG, &[ps]).expect("Failed to set PS tag");
-//     }
-//     record
-// }
-
-// /// Identify, which of the hint haplotypes is more similar to which of the Locityper haplotypes.
-// /// Returns conversion: `conv[hint_haplotype] = locityper_haplotype`, if phasing is possible.
-// fn phase_block(
-//     block_variants: &[Variant],
-//     locityper_recs: &[Record],
-//     ref_seq: RefSeq,
-// ) -> Option<SmallVec2<usize>> {
-//     // Returns None if there were no heterozygous variants, so there is nothing to phase.
-//     let het_i = block_variants.iter().position(|var| !var.homozygous)?;
-//     let het_j = block_variants.iter().rposition(|var| !var.homozygous).unwrap();
-//     let het_reg_variants = &block_variants[het_i..=het_j];
-//     let mut het_start = het_reg_variants.first().unwrap().start;
-//     let mut het_end = het_reg_variants.last().unwrap().end;
-//     // Returns None if no Locityper variants in the heterozygous region.
-//     let lt_i = locityper_recs.iter().position(|rec| het_start < rec.end() as u32)?;
-//     let lt_j = locityper_recs.iter().rposition(|rec| (rec.pos() as u32) < het_end).unwrap();
-//     if lt_i > lt_j {
-//         return None;
-//     }
-//     let het_reg_lt_recs = &locityper_recs[lt_i..=lt_j];
-//     het_start = het_start.min(locityper_recs.first().unwrap().pos() as u32);
-//     het_end = het_end.max(locityper_recs.last().unwrap().end() as u32);
-//     todo!()
-// }
-
-// fn process_block(
-//     block_ps: Option<i32>,
-//     block_variants: &[Variant],
-//     locityper_recs: &[Record],
-//     header: &Arc<bcf::header::HeaderView>,
-//     ref_seq: RefSeq,
-//     new_records: &mut Vec<Record>,
-// ) {
-//     if locityper_recs.is_empty() {
-//         // Case 1: No Locityper records.
-//         new_records.extend(
-//             block_variants.iter()
-//                 .filter(|var| !var.homozygous_reference)
-//                 .map(|var| create_record(header, var.start, var.end, ref_seq, &var.haplotypes, block_ps))
-//         );
-//         return;
-//     }
-
-// }
+fn process_block(
+    block_ps: Option<i32>,
+    block_variants: &[Variant],
+    locityper_variants: &[Variant],
+    ref_seq: RefSeq,
+    writer: &bcf::Writer,
+    new_records: &mut Vec<Record>,
+) -> crate::Result<()> {
+    if locityper_variants.is_empty() {
+        // Case 1: No Locityper records.
+        for var in block_variants.iter().filter(|var| !var.homozygous_reference()) {
+            new_records.push(var.create_record(writer)?);
+        }
+        return Ok(());
+    }
+    Ok(())
+}
 
 // /// Combine Locityper variants with variant blocks from the hint VCF.
 // pub fn combine(

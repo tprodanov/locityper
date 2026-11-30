@@ -229,15 +229,23 @@ fn get_kmer_matches(kmers1: &SeqKmers, kmers2: &SeqKmers, buf: &mut Vec<(u32, u3
 // ========== Direct alignment from k-mer backbones ==========
 
 #[derive(Clone, Copy)]
-struct RefEntry<'a> {
+pub(crate) struct RefEntry<'a> {
     id: ContigId,
     name: &'a str,
     seq: &'a [u8],
 }
 
 impl<'a> RefEntry<'a> {
+    pub(crate) fn only_seq(seq: &'a [u8]) -> Self {
+        Self {
+            id: ContigId::new(0),
+            name: "no-name",
+            seq,
+        }
+    }
+
     #[inline]
-    fn from_set(contig_set: &'a ContigSet, id: ContigId) -> Self {
+    pub(crate) fn from_set(contig_set: &'a ContigSet, id: ContigId) -> Self {
         Self {
             id,
             name: contig_set.contigs().get_name(id),
@@ -246,10 +254,10 @@ impl<'a> RefEntry<'a> {
     }
 }
 
-fn align_from_backbone(
+pub(crate) fn align_from_backbone(
     aligner: &Aligner,
-    entry1: RefEntry<'_>,
-    entry2: RefEntry<'_>,
+    entry1: RefEntry,
+    entry2: RefEntry,
     kmer_matches: &[(u32, u32)],
     backbone_k: u32,
     max_gap: u32,
@@ -275,7 +283,7 @@ fn align_from_backbone(
             cigar.push_checked(Operation::Equal, curr_match);
             curr_match = 0;
         }
-        score += aligner.smart_align(entry1.seq, i1, i2, entry2.seq, j1, j2, With(max_gap), &mut cigar);
+        score += aligner.smart_align(entry1.seq, i1, i2, entry2.seq, j1, j2, With(max_gap), With(&mut cigar));
         curr_match += backbone_k;
         i1 = i2 + backbone_k;
         j1 = j2 + backbone_k;
@@ -286,29 +294,30 @@ fn align_from_backbone(
     }
     let n1 = entry1.seq.len() as u32;
     let n2 = entry2.seq.len() as u32;
-    score += aligner.smart_align(entry1.seq, i1, n1, entry2.seq, j1, n2, With(max_gap), &mut cigar);
+    score += aligner.smart_align(entry1.seq, i1, n1, entry2.seq, j1, n2, With(max_gap), With(&mut cigar));
     assert_eq!(cigar.ref_len(), n1, "Alignment {} - {} produced incorrect CIGAR {}", entry1.name, entry2.name, cigar);
     assert_eq!(cigar.query_len(), n2, "Alignment {} - {} produced incorrect CIGAR {}", entry1.name, entry2.name, cigar);
     Ok((cigar, score))
 }
 
-fn align_multik(
+pub(crate) fn align_multik(
     aligner: &Aligner,
-    entry1: RefEntry<'_>,
-    entry2: RefEntry<'_>,
+    entry1: RefEntry,
+    entry2: RefEntry,
     kmers: &[SeqKmers],
-    params: &Params,
+    backbone_ks: &[u8],
+    max_gap: u32,
     buf: &mut Vec<(u32, u32)>,
 ) -> crate::Result<(Cigar, i32)>
 {
     let mut best_cigar = None;
     let mut best_score = i32::MIN;
-    let n_backbones = params.backbone_ks.len();
+    let n_backbones = backbone_ks.len();
     for (&k, kmers1, kmers2) in itertools::izip!(
-            &params.backbone_ks, &kmers[n_backbones * entry1.id.ix()..], &kmers[n_backbones * entry2.id.ix()..])
+            backbone_ks, &kmers[n_backbones * entry1.id.ix()..], &kmers[n_backbones * entry2.id.ix()..])
     {
         get_kmer_matches(kmers1, kmers2, buf);
-        let (cigar, score) = align_from_backbone(aligner, entry1, entry2, buf, u32::from(k), params.max_gap)?;
+        let (cigar, score) = align_from_backbone(aligner, entry1, entry2, buf, u32::from(k), max_gap)?;
         if score > best_score {
             best_score = score;
             best_cigar = Some(cigar);
@@ -399,7 +408,7 @@ impl Strategy for BackboneStrategy {
         entry2: RefEntry<'a>,
         params: &Params,
     ) -> crate::Result<(Cigar, i32, bool)> {
-        align_multik(aligner, entry1, entry2, &self.kmers, params, &mut self.buf)
+        align_multik(aligner, entry1, entry2, &self.kmers, &params.backbone_ks, params.max_gap, &mut self.buf)
             .map(|(cigar, score)| (cigar, score, false))
     }
 }

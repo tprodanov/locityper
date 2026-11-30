@@ -48,24 +48,30 @@ impl Penalties {
 
     /// Simple alignment between two sequences: insert/deletion at the start,
     /// followed by a sequence of =/X without any gaps.
-    pub fn align_simple(&self, seq1: &[u8], seq2: &[u8], cigar: &mut Cigar) -> i32 {
+    pub fn align_simple<'a>(&self, seq1: &[u8], seq2: &[u8], mut cigar: impl Optional<&'a mut Cigar>) -> i32 {
         let n = seq1.len();
         let m = seq2.len();
         debug_assert!(n > 0 && m > 0, "Cannot align empty sequences");
         let diff = n as i32 - m as i32;
         let (mut score, i, j) = match diff.cmp(&0) {
             Ordering::Less => {
-                cigar.push_checked(Operation::Ins, (-diff) as u32);
+                if let Some(cigar) = cigar.get_mut() {
+                    cigar.push_checked(Operation::Ins, (-diff) as u32);
+                }
                 (-self.gap_open + diff * self.gap_extend, 0, (-diff) as usize)
             }
             Ordering::Greater => {
-                cigar.push_checked(Operation::Del, diff as u32);
+                if let Some(cigar) = cigar.get_mut() {
+                    cigar.push_checked(Operation::Del, diff as u32);
+                }
                 (-self.gap_open - diff * self.gap_extend, diff as usize, 0)
             }
             Ordering::Equal => (0, 0, 0)
         };
         for (&nt1, &nt2) in seq1[i..].iter().zip(&seq2[j..]) {
-            cigar.push_checked(if nt1 == nt2 { Operation::Equal } else { Operation::Diff }, 1);
+            if let Some(cigar) = cigar.get_mut() {
+                cigar.push_checked(if nt1 == nt2 { Operation::Equal } else { Operation::Diff }, 1);
+            }
             score -= if nt1 != nt2 { self.mismatch } else { 0 };
         }
         score
@@ -193,12 +199,12 @@ impl Aligner {
     ///
     /// If `CLIP_LEFT`, replace starting operations until "=" with soft clipping.
     /// !!! Resulting score will be incorrect.
-    fn align(
+    fn align<'a>(
         &self,
         aligner: *mut cwfa::wavefront_aligner_t,
         ref_seq: &[u8],
         query_seq: &[u8],
-        cigar: &mut Cigar,
+        mut cigar: impl Optional<&'a mut Cigar>,
         clip_left: impl Flag,
     ) -> (u32, i32) {
         let status = unsafe { cwfa::wavefront_align(aligner,
@@ -215,7 +221,7 @@ impl Aligner {
         let end_slice_offset = usize::try_from(unsafe { (*c_cigar).end_offset }).unwrap();
         let mut ref_offset = 0;
         let mut no_matches_yet = true;
-        if begin_slice_offset < end_slice_offset {
+        if begin_slice_offset < end_slice_offset && let Some(cigar) = cigar.get_mut() {
             let cigar_slice: &[u8] = unsafe {
                 std::slice::from_raw_parts((*c_cigar).operations as *const u8, end_slice_offset - begin_slice_offset)
             };
@@ -236,12 +242,12 @@ impl Aligner {
                 }
                 cigar.push_checked(op, 1);
             }
-        }
-        if clip_left.enabled() && no_matches_yet {
-            let soft_clipping = cigar.query_len();
-            cigar.clear();
-            if soft_clipping > 0 {
-                cigar.push_checked(Operation::Ins, soft_clipping);
+            if clip_left.enabled() && no_matches_yet {
+                let soft_clipping = cigar.query_len();
+                cigar.clear();
+                if soft_clipping > 0 {
+                    cigar.push_checked(Operation::Ins, soft_clipping);
+                }
             }
         }
         let score = unsafe { (*c_cigar).score };
@@ -261,7 +267,7 @@ impl Aligner {
     /// If gap can be quickly replaced with mismatches, do that.
     /// Otherwise performs proper alignment of the two subsequences.
     #[inline(always)]
-    pub fn smart_align(
+    pub fn smart_align<'a>(
         &self,
         seq1: &[u8], // ref sequence
         i1: u32,
@@ -269,8 +275,8 @@ impl Aligner {
         seq2: &[u8], // query sequence
         j1: u32,
         j2: u32,
-        max_gap: impl Optional<u32>,
-        cigar: &mut Cigar,
+        max_gap: impl Optional<u32> + Copy,
+        mut cigar: impl Optional<&'a mut Cigar>,
     ) -> i32 {
         debug_assert!(i1 <= i2 && j1 <= j2);
         let jump1 = i2 - i1;
@@ -284,7 +290,9 @@ impl Aligner {
                 } else if jump1 == jump2 && jump1 <= self.safe_mismatch_size {
                     let mut ndiff = 0;
                     for (&c1, &c2) in itertools::izip!(subseq1, subseq2) {
-                        cigar.push_checked(if c1 == c2 { Operation::Equal } else { Operation::Diff }, 1);
+                        if let Some(cigar) = cigar.get_mut() {
+                            cigar.push_checked(if c1 == c2 { Operation::Equal } else { Operation::Diff }, 1);
+                        }
                         ndiff -= i32::from(c1 != c2);
                     }
                     ndiff * self.penalties.mismatch
@@ -293,11 +301,15 @@ impl Aligner {
                 }
             }
             (true, false) => {
-                cigar.push_checked(Operation::Del, jump1);
+                if let Some(cigar) = cigar.get_mut() {
+                    cigar.push_checked(Operation::Del, jump1);
+                }
                 -self.penalties.gap_open - jump1 as i32 * self.penalties.gap_extend
             }
             (false, true) => {
-                cigar.push_checked(Operation::Ins, jump2);
+                if let Some(cigar) = cigar.get_mut() {
+                    cigar.push_checked(Operation::Ins, jump2);
+                }
                 -self.penalties.gap_open - jump2 as i32 * self.penalties.gap_extend
             }
             (false, false) => 0,
@@ -313,8 +325,8 @@ impl Aligner {
         ref_seq: &[u8],
         query_seq: &[u8],
         cigar: &mut Cigar,
-        clip_left: impl Optional<(i32, i32)>,
-        clip_right: impl Optional<(i32, i32)>,
+        clip_left: impl Optional<(i32, i32)> + Copy,
+        clip_right: impl Optional<(i32, i32)> + Copy,
     ) -> u32 {
         assert!(!query_seq.is_empty());
         if ref_seq.is_empty() {
@@ -329,7 +341,8 @@ impl Aligner {
         unsafe {
             cwfa::wavefront_aligner_set_alignment_free_ends(aligner, free1_left, free1_right, free2_left, free2_right);
         };
-        let (start_offset, _) = self.align(aligner, ref_seq, query_seq, cigar, clip_left.flag());
+        // (&mut *cigar) to keep mutable reference alive.
+        let (start_offset, _) = self.align(aligner, ref_seq, query_seq, With(&mut *cigar), clip_left.flag());
         if clip_right.enabled() {
             let mut soft_clipping = 0;
             while let Some(item) = cigar.pop_if(|item| item.operation() != Operation::Equal) {

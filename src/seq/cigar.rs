@@ -1205,7 +1205,7 @@ impl Cigar {
         ref_seq: &[u8],
         query_seq: &[u8],
         aligner: &Aligner,
-        max_gap: impl Optional<u32>,
+        max_gap: impl Optional<u32> + Copy,
         anchor_size: u32,
     ) {
         // Index after the last match (= or X), and the corresponding query and reference positions.
@@ -1231,7 +1231,7 @@ impl Cigar {
                         qlen: qpos1,
                         rlen: rpos1,
                     });
-                    aligner.smart_align(ref_seq, rpos1, rpos2, query_seq, qpos1, qpos2, Off, new_cigar);
+                    aligner.smart_align(ref_seq, rpos1, rpos2, query_seq, qpos1, qpos2, Off, With(new_cigar));
                     i = j;
                 }
 
@@ -1263,7 +1263,7 @@ impl Cigar {
                 qlen: qpos1,
                 rlen: rpos1,
             });
-            aligner.smart_align(ref_seq, rpos1, rpos2, query_seq, qpos1, qpos2, Off, new_cigar);
+            aligner.smart_align(ref_seq, rpos1, rpos2, query_seq, qpos1, qpos2, Off, With(new_cigar));
             i = self.len();
         }
         if let Some(mut new_cigar) = lazy_new_cigar {
@@ -1291,7 +1291,7 @@ impl Cigar {
         seq_i: &[u8],
         seq_k: &[u8],
         aligner: &Aligner,
-        max_gap: impl Optional<u32>,
+        max_gap: impl Optional<u32> + Copy,
         anchor_size: u32,
     ) -> (u32, Cigar) {
         use Operation::Equal;
@@ -1354,7 +1354,7 @@ impl Cigar {
                         subseq(seq_k, aln_ref_start, pos2), subseq(seq_i, last1, pos1), &mut new_cigar);
                     start_k = aln_ref_start + start_offset;
                 } else {
-                    aligner.smart_align(seq_k, last2, pos2, seq_i, last1, pos1, max_gap, &mut new_cigar);
+                    aligner.smart_align(seq_k, last2, pos2, seq_i, last1, pos1, max_gap, With(&mut new_cigar));
                 }
             }
             // Based on the two operations, calculate how much positions and CIGAR shifts should be updated.
@@ -1381,7 +1381,7 @@ impl Cigar {
         let len_i = seq_i.len() as u32;
         if last1 != len_i || (global_alignment.enabled() && last2 != len_k) {
             if global_alignment.enabled() {
-                aligner.smart_align(seq_k, last2, len_k, seq_i, last1, len_i, max_gap, &mut new_cigar);
+                aligner.smart_align(seq_k, last2, len_k, seq_i, last1, len_i, max_gap, With(&mut new_cigar));
             } else {
                 aligner.align_right_end(
                     subseq(seq_k, last2, min(len_k, last2 + len_i - last1 + CLIP_PADDING)),
@@ -1435,7 +1435,7 @@ impl Cigar {
         seq_i: &[u8],
         seq_k: &[u8],
         aligner: &Aligner,
-        max_gap: impl Optional<u32>,
+        max_gap: impl Optional<u32> + Copy,
         anchor_size: u32,
     ) -> Cigar {
         let offset0 = CigarOffset::default();
