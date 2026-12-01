@@ -11,7 +11,7 @@ use std::{
 use colored::Colorize;
 use const_format::{str_repeat, concatcp};
 use htslib::bam::{self, Read as BamRead};
-use itertools::izip;
+use itertools::{izip, Itertools};
 use crate::{
     err::{Error, error, validate_param, add_path},
     math::{
@@ -725,7 +725,7 @@ pub fn load_explicit_weights(cli_arg: &str, loci: &[LocusData]) -> crate::Result
             paths[*ix] = Some(filename);
         }
     }
-    let missing: Vec<_> = paths.iter().enumerate().filter(|(_, opt)| opt.is_none()).map(|(i, _)| i).collect();
+    let missing: Vec<_> = paths.iter().positions(Option::is_none).collect();
     if !missing.is_empty() {
         log::debug!("Found region weight files for {} loci, missing files for {} loci (e.g. {})",
             loci.len() - missing.len(), missing.len(), loci[missing[0]].contig_set().tag())

@@ -89,6 +89,9 @@ pub struct Variant {
     phase_block: Option<i32>,
     homozygous: OnceCell<bool>,
     phased: bool,
+
+    /// Any type of data that can be processed later during convertion into bcf::Record.
+    custom_data: SmallVec<[u8; 16]>,
 }
 
 impl Variant {
@@ -102,6 +105,7 @@ impl Variant {
             phased: true,
             homozygous: OnceCell::new(),
             phase_block: None,
+            custom_data: SmallVec::new(),
         }
     }
 
@@ -232,7 +236,7 @@ impl Variant {
         self.phase_block
     }
 
-    /// Creats record.
+    /// Creates record.
     /// WARN: Setting GQ and PS only works correctly if there is only processed sample.
     pub fn create_record(&self, writer: &bcf::Writer) -> crate::Result<Record> {
         let mut record = writer.empty_record();
@@ -267,6 +271,16 @@ impl Variant {
     /// Returns true if all alleles are reference.
     pub fn homozygous_reference(&self) -> bool {
         self.homozygous() && self.genotype.first().unwrap().index().unwrap() == 0
+    }
+
+    #[inline]
+    pub fn custom_data(&self) -> &[u8] {
+        &self.custom_data
+    }
+
+    #[inline]
+    pub fn custom_data_mut(&mut self) -> &mut SmallVec<[u8; 16]> {
+        &mut self.custom_data
     }
 }
 

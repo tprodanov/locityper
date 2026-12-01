@@ -2,7 +2,6 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
     ffi::OsStr,
-    sync::Arc,
 };
 use colored::Colorize;
 use regex::Regex;

@@ -339,19 +339,12 @@ where T: Copy,
 }
 
 /// Use Heap's algorithm to generate all permutations. For each permutation, `action` is called.
-pub fn gen_permutations<T, F>(v: &[T], mut action: F)
-where T: Copy,
-      F: FnMut(&[T]),
-{
+pub fn gen_permutations<T: Copy>(v: &[T], mut action: impl FnMut(&[T])) {
     let n = v.len();
-    if n == 0 {
-        // Do nothing.
-    } else if n == 1 {
-        action(v);
-    } else if n == 2 {
-        action(v);
+    action(v);
+    if n == 2 {
         action(&unsafe { [*v.get_unchecked(1), *v.get_unchecked(0)] });
-    } else {
+    } else if n > 2 {
         let mut buffer = v.to_vec();
         let mut c = vec![0; n];
         let mut i = 1;
