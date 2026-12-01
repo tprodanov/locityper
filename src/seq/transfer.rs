@@ -7,7 +7,7 @@ use std::{
 use itertools::izip;
 use crate::{
     seq::{
-        Interval,
+        subseq, Interval,
         contigs::{ContigId, ContigNames, ContigSet},
         cigar::{Cigar, CigarIndex},
         paf::{PafEntry},
@@ -226,7 +226,7 @@ fn align_anew(
     let padded_target_start = approx_target_start - padding_left;
     let padding_right = min(PADDING, target_len - approx_target_end);
     let padded_target_end = approx_target_end + padding_right;
-    let target_subseq = &target_seq[padded_target_start as usize..padded_target_end as usize];
+    let target_subseq = subseq(target_seq, padded_target_start, padded_target_end);
 
     let read_free_left = min((read_clipping.0 + FREE_MIDDLE) as i32, read_seq.len() as i32);
     let read_free_right = min((read_clipping.1 + FREE_MIDDLE) as i32, read_seq.len() as i32);

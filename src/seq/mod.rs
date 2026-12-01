@@ -73,6 +73,11 @@ pub fn n_runs(seq: &[u8]) -> Vec<(u32, u32)> {
     runs
 }
 
+#[inline(always)]
+pub fn subseq(seq: &[u8], start: u32, end: u32) -> &[u8] {
+    &seq[start as usize..end as usize]
+}
+
 /// Sequence with its name.
 #[derive(Clone)]
 pub struct NamedSeq {

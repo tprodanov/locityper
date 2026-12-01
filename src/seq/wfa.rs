@@ -3,7 +3,10 @@ use std::{
     cmp::{min, Ordering},
 };
 use crate::{
-    seq::cigar::{Cigar, Operation},
+    seq::{
+        subseq,
+        cigar::{Cigar, Operation},
+    },
     err::validate_param,
     ext::opt::{Optional, Flag, Off, With},
 };
@@ -283,8 +286,8 @@ impl Aligner {
         let jump2 = j2 - j1;
         match (jump1 > 0, jump2 > 0) {
             (true, true) => {
-                let subseq1 = &seq1[i1 as usize..i2 as usize];
-                let subseq2 = &seq2[j1 as usize..j2 as usize];
+                let subseq1 = subseq(seq1, i1, i2);
+                let subseq2 = subseq(seq2, j1, j2);
                 if max_gap.get().map(|m| jump1 > m || jump2 > m).unwrap_or(false) {
                     self.penalties.align_simple(subseq1, subseq2, cigar)
                 } else if jump1 == jump2 && jump1 <= self.safe_mismatch_size {

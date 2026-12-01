@@ -19,10 +19,11 @@ use crate::{
         interv::ReferenceRegion,
         wfa::Aligner,
     },
+    ext::opt::With,
 };
 use super::{
     GQ_TAG, PS_TAG, SmallVec2,
-    Variant,
+    Variant, RefSeq,
 };
 
 #[derive(Clone, Debug)]
@@ -114,24 +115,6 @@ impl Display for VarBlocks {
             }
         }
         Ok(())
-    }
-}
-
-#[derive(Clone, Copy)]
-struct RefSeq<'a> {
-    shift: u32,
-    seq: &'a [u8],
-}
-
-impl<'a> RefSeq<'a> {
-    #[inline]
-    fn new(shift: u32, seq: &'a [u8]) -> Self {
-        Self { shift, seq }
-    }
-
-    #[inline(always)]
-    fn get(&self, start: u32, end: u32) -> &[u8] {
-        &self.seq[(start - self.shift) as usize..(end - self.shift) as usize]
     }
 }
 
@@ -458,6 +441,18 @@ fn consensus_sequences<'a>(
     }
 }
 
+// /// Aligns two consensus haplotypes to figure out phasing. Returns alignment score.
+// fn align_consensuses(
+//     seq1: &[u8],
+//     seq2: &[u8],
+//     aligner: &Aligner,
+//     buf: &mut Vec<(u32, u32)>,
+// ) -> i32 {
+//     const BACKBONE_K: u8 = 31;
+//     const MAX_GAP: With<u32> = With(200);
+//     if
+// }
+
 /// Identify, which of the hint haplotypes is more similar to which of the Locityper haplotypes.
 /// Returns conversion: `conv[hint_haplotype] = locityper_haplotype`, if phasing is possible.
 fn phase_block(
@@ -488,8 +483,25 @@ fn phase_block(
     let mut consensuses = &mut buffers.0;
     consensus_sequences(het_reg_variants, ref_seq, het_start, het_end, &mut consensuses[..ploidy]);
     consensus_sequences(&locityper_variants[lt_i..lt_j], ref_seq, het_start, het_end, &mut consensuses[ploidy..]);
+
+    const BACKBONE_K: u8 = 31;
+    const MAX_GAP: With<u32> = With(200);
     let max_len = consensuses.iter().map(Vec::len).max().unwrap();
+    let use_backbone = max_len >= 3 * BACKBONE_K as usize;
     let mut kmer_matches = &mut buffers.1;
+    // let mut scores = Vec::with_capacity(ploidy * ploidy);
+    // for i in 0..ploidy {
+        // for j in 0..ploidy {
+            // let score = if use_backbone {
+
+            // } else {
+            //     aligner.smart_align(entry1.seq, i1, n1, entry2.seq, j1, n2, With(max_gap), &mut cigar)
+            // };
+        // }
+    // }
+    // for i in 0..ploidy {
+    //     for j
+    // }
     // for i in 0..ploidy {
     //     for j in 0..ploidy {
     //         if max_len < 3 * backbone_k as usize {

@@ -16,6 +16,7 @@ use crate::{
         fmt::PrettyU32,
     },
     seq::{
+        subseq,
         interv::{self, ReferenceRegion},
         paf::{PafParseResult, PafFile},
         cigar::{Cigar, Operation},
@@ -237,8 +238,8 @@ fn move_all_left(vars: &mut Vec<VarRange>, ref_seq: &[u8], hap_seq: &[u8]) {
         last_end = var.ref_end;
 
         if var.ref_len() == var.alt_len() { continue; }
-        let var_ref_seq = &ref_seq[var.ref_start as usize..var.ref_end as usize];
-        let var_alt_seq = &hap_seq[var.hap_start as usize..var.hap_end as usize];
+        let var_ref_seq = subseq(ref_seq, var.ref_start, var.ref_end);
+        let var_alt_seq = subseq(hap_seq, var.hap_start, var.hap_end);
         // Prefixes do not match.
         if var_ref_seq.iter().zip(var_alt_seq).any(|(c1, c2)| c1 != c2) { continue; }
 
@@ -440,11 +441,11 @@ impl VarRanges {
         let mut hap_allele_ixs = IntMap::with_capacity_and_hasher(self.haplotypes.len(), Default::default());
         for (i, &(ref_start, ref_end)) in ref_ranges.iter().enumerate() {
             let mut var = Variant::new(shift + ref_start, shift + ref_end,
-                ref_seq[ref_start as usize..ref_end as usize].to_vec());
+                subseq(ref_seq, ref_start, ref_end).to_vec());
             hap_allele_ixs.clear();
             for (&id, curr_ranges) in hap_ranges.iter() {
                 let Some((start, end)) = curr_ranges[i] else { continue };
-                let allele_ix = var.only_add_allele(&contig_set.get_seq(id)[start as usize..end as usize]);
+                let allele_ix = var.only_add_allele(subseq(contig_set.get_seq(id), start, end));
                 hap_allele_ixs.insert(id, GenotypeAllele::Phased(allele_ix as i32));
             }
             if var.alleles().len() == 1 {

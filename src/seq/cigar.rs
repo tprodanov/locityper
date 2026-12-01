@@ -12,7 +12,10 @@ use crate::{
         vec::VecOrNone,
         opt::{Optional, With, Flag, On, Off},
     },
-    seq::wfa::{Aligner},
+    seq::{
+        subseq,
+        wfa::{Aligner},
+    },
     algo::bisect,
     math::{RoundDiv, bool_mask, ifelse0},
 };
@@ -574,8 +577,8 @@ impl Cigar {
         for item in &self.tuples {
             let (cons_query, cons_ref) = item.op.consumes_query_ref();
             if cons_query && cons_ref && item.op != Operation::Match {
-                let subseq1 = &query_seq[qpos as usize..(qpos + item.len) as usize];
-                let subseq2 = &ref_seq[rpos as usize..(rpos + item.len) as usize];
+                let subseq1 = subseq(query_seq, qpos, qpos + item.len);
+                let subseq2 = subseq(ref_seq, rpos, rpos + item.len);
                 let must_match = item.op == Operation::Equal;
                 if itertools::izip!(subseq1, subseq2).any(|(&c1, &c2)| (c1 == c2) != must_match) {
                     return false;
@@ -1190,11 +1193,6 @@ impl CigarIndex {
             self.gen_find_cigar_offset(qpos, RefToQuery)
         }
     }
-}
-
-#[inline(always)]
-fn subseq(seq: &[u8], start: u32, end: u32) -> &[u8] {
-    &seq[start as usize..end as usize]
 }
 
 impl Cigar {

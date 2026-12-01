@@ -12,7 +12,9 @@ use htslib::{
     },
 };
 use crate::{
-    seq,
+    seq::{
+        self, subseq,
+    },
 };
 
 /// Wrapper around a slice of the reference sequence.
@@ -30,7 +32,7 @@ impl<'a> RefSeq<'a> {
 
     #[inline(always)]
     pub fn get(&self, start: u32, end: u32) -> &[u8] {
-        &self.seq[(start - self.shift) as usize..(end - self.shift) as usize]
+        subseq(&self.seq, start - self.shift, end - self.shift)
     }
 
     /// Tries to get sequence. Returns None if out of bounds.
