@@ -1371,10 +1371,7 @@ fn write_vcf(
         }
     }
 
-    let (sample, chrom_len): (String, Option<u32>) = hint_vcf.as_ref()
-        .map(|vcf| (vcf.sample().to_string(), vcf.get_chrom_len(ref_region.chrom())))
-        .unwrap_or_else(|| ("SAMPLE".to_string(), None));
-    let mut header = paf_vcf::create_vcf_header(ref_region.chrom(), chrom_len, std::iter::once(&sample as &str));
+    log::debug!("Hint VCF is set? {}", hint_vcf.is_some());
     let hint_blocks = hint_vcf.as_mut()
         .map(|vcf| vcf.fetch_blocks(ref_region, ref_seq, usize::from(args.ploidy)))
         .transpose()
@@ -1382,14 +1379,21 @@ fn write_vcf(
             log::warn!("Could not load hint variants ({})", e.display());
             None
         }).unwrap_or_else(hint_vcf::VarBlocks::new_empty);
+    log::debug!("Blocks are empty? {}", hint_blocks.is_empty());
+    let groupped_haps = [((), genotype.ids().iter().copied().map(Some).collect())];
+    let (_, ref_ranges) = vars.get_ref_ranges();
+    let variants = vars.generate_variants(ref_region.start(), &ref_ranges, ref_seq, contig_set, &groupped_haps)?;
+
+    let (sample, chrom_len): (String, Option<u32>) = hint_vcf.as_ref()
+        .map(|vcf| (vcf.sample().to_string(), vcf.get_chrom_len(ref_region.chrom())))
+        .unwrap_or_else(|| ("SAMPLE".to_string(), None));
+    let mut header = paf_vcf::create_vcf_header(ref_region.chrom(), chrom_len, std::iter::once(&sample as &str));
     if !hint_blocks.is_empty() {
+        hint_vcf::combine(&variants, &hint_blocks, ref_region, ref_seq, usize::from(args.ploidy))?;
         header.push_record(b"##FORMAT=<ID=GQ,Number=1,Type=Integer,Description=\"Genotype quality\">");
         header.push_record(b"##FORMAT=<ID=PS,Number=1,Type=Integer,Description=\"Phase block\">");
         header.push_record(b"##FORMAT=<ID=source,Number=1,Type=String,Description=\"Variant source\">");
     }
-    let groupped_haps = [(sample, genotype.ids().iter().copied().map(Some).collect())];
-    let (_, ref_ranges) = vars.get_ref_ranges();
-    let variants = vars.generate_variants(ref_region.start(), &ref_ranges, ref_seq, contig_set, &groupped_haps)?;
     paf_vcf::write_vcf(vcf_filename, &header, &variants)
 }
 

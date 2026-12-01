@@ -20,7 +20,7 @@ use crate::{
     math::RoundDiv,
     ext::{
         TriangleMatrix,
-        opt::With,
+        opt::{Optional, ReborrowOpt, With},
     },
 };
 
@@ -100,15 +100,16 @@ impl Params {
 // ========== Backbone k-mers ==========
 
 const CAPACITY: usize = 4;
-type SeqKmers = Vec<(U256, SmallVec<[u32; CAPACITY]>)>;
+pub(crate) type SeqKmers<T> = Vec<(T, SmallVec<[u32; CAPACITY]>)>;
+pub(crate) type SeqKmers256 = SeqKmers<U256>;
 
-fn precompute_kmers(seq: &[u8], k: u8, buf: &mut Vec<(u32, U256)>) -> SeqKmers {
+pub(crate) fn precompute_kmers<T: Kmer>(seq: &[u8], k: u8, buf: &mut Vec<(u32, T)>) -> SeqKmers<T> {
     buf.clear();
-    kmers::kmers::<U256, _, { kmers::NON_CANONICAL }>(seq, k, buf);
+    kmers::kmers::<T, _, { kmers::NON_CANONICAL }>(seq, k, buf);
     buf.sort_by(|a, b| a.1.cmp(&b.1));
 
     // k-mers with combined positions.
-    let mut compressed_kmers: SeqKmers = Vec::with_capacity(buf.len());
+    let mut compressed_kmers: SeqKmers<T> = Vec::with_capacity(buf.len());
     let mut curr_kmer = buf[0].1;
     let mut curr_positions = SmallVec::new();
     for &(pos, kmer) in buf.iter() {
@@ -128,7 +129,7 @@ fn fill_kmers_singlethread(
     start: usize,
     end: usize,
     params: &Params,
-) -> (Vec<Vec<u64>>, Vec<SeqKmers>) {
+) -> (Vec<Vec<u64>>, Vec<SeqKmers256>) {
     let n = end - start;
     let m = params.backbone_ks.len();
     let mut minimizers = Vec::with_capacity(if params.skip_div { 0 } else { n });
@@ -163,7 +164,7 @@ fn fill_kmers(
     in_use: &[bool],
     params: &Params,
     threads: usize,
-) -> (Vec<Vec<u64>>, Vec<SeqKmers>) {
+) -> (Vec<Vec<u64>>, Vec<SeqKmers256>) {
     let total = in_use.iter().copied().map(u32::from).sum::<u32>();
     let n_contigs = contig_set.len();
     let mut end0 = n_contigs;
@@ -202,7 +203,7 @@ fn fill_kmers(
     (minimizers, kmers)
 }
 
-fn get_kmer_matches(kmers1: &SeqKmers, kmers2: &SeqKmers, buf: &mut Vec<(u32, u32)>) {
+pub(crate) fn get_kmer_matches<T: Kmer>(kmers1: &SeqKmers<T>, kmers2: &SeqKmers<T>, buf: &mut Vec<(u32, u32)>) {
     buf.clear();
     let mut iter1 = kmers1.iter();
     let mut iter2 = kmers2.iter();
@@ -236,6 +237,7 @@ pub(crate) struct RefEntry<'a> {
 }
 
 impl<'a> RefEntry<'a> {
+    #[inline(always)]
     pub(crate) fn only_seq(seq: &'a [u8]) -> Self {
         Self {
             id: ContigId::new(0),
@@ -254,17 +256,17 @@ impl<'a> RefEntry<'a> {
     }
 }
 
-pub(crate) fn align_from_backbone(
+pub(crate) fn align_from_backbone<'a>(
     aligner: &Aligner,
     entry1: RefEntry,
     entry2: RefEntry,
     kmer_matches: &[(u32, u32)],
     backbone_k: u32,
     max_gap: u32,
-) -> crate::Result<(Cigar, i32)>
+    mut cigar: impl Optional<&'a mut Cigar> + ReborrowOpt<Cigar>,
+) -> crate::Result<i32>
 {
     let sparse_aln = bio::alignment::sparse::lcskpp(&kmer_matches, backbone_k as usize);
-    let mut cigar = Cigar::new();
     let mut score = 0;
     let mut i1 = 0;
     let mut j1 = 0;
@@ -279,32 +281,36 @@ pub(crate) fn align_from_backbone(
             continue;
         }
 
-        if curr_match > 0 {
+        if curr_match > 0 && let Some(cigar) = cigar.get_mut() {
             cigar.push_checked(Operation::Equal, curr_match);
             curr_match = 0;
         }
-        score += aligner.smart_align(entry1.seq, i1, i2, entry2.seq, j1, j2, With(max_gap), With(&mut cigar));
+        score += aligner.smart_align(entry1.seq, i1, i2, entry2.seq, j1, j2, With(max_gap), cigar.reborrow());
         curr_match += backbone_k;
         i1 = i2 + backbone_k;
         j1 = j2 + backbone_k;
     }
 
-    if curr_match > 0 {
+    if curr_match > 0 && let Some(cigar) = cigar.get_mut() {
         cigar.push_checked(Operation::Equal, curr_match);
     }
     let n1 = entry1.seq.len() as u32;
     let n2 = entry2.seq.len() as u32;
-    score += aligner.smart_align(entry1.seq, i1, n1, entry2.seq, j1, n2, With(max_gap), With(&mut cigar));
-    assert_eq!(cigar.ref_len(), n1, "Alignment {} - {} produced incorrect CIGAR {}", entry1.name, entry2.name, cigar);
-    assert_eq!(cigar.query_len(), n2, "Alignment {} - {} produced incorrect CIGAR {}", entry1.name, entry2.name, cigar);
-    Ok((cigar, score))
+    score += aligner.smart_align(entry1.seq, i1, n1, entry2.seq, j1, n2, With(max_gap), cigar.reborrow());
+    if let Some(cigar) = cigar.get_ref() {
+        assert_eq!(cigar.ref_len(), n1, "Alignment {} - {} produced incorrect CIGAR {}",
+            entry1.name, entry2.name, cigar);
+        assert_eq!(cigar.query_len(), n2, "Alignment {} - {} produced incorrect CIGAR {}",
+            entry1.name, entry2.name, cigar);
+    }
+    Ok(score)
 }
 
 pub(crate) fn align_multik(
     aligner: &Aligner,
     entry1: RefEntry,
     entry2: RefEntry,
-    kmers: &[SeqKmers],
+    kmers: &[SeqKmers256],
     backbone_ks: &[u8],
     max_gap: u32,
     buf: &mut Vec<(u32, u32)>,
@@ -317,7 +323,8 @@ pub(crate) fn align_multik(
             backbone_ks, &kmers[n_backbones * entry1.id.ix()..], &kmers[n_backbones * entry2.id.ix()..])
     {
         get_kmer_matches(kmers1, kmers2, buf);
-        let (cigar, score) = align_from_backbone(aligner, entry1, entry2, buf, u32::from(k), max_gap)?;
+        let mut cigar = Cigar::new();
+        let score = align_from_backbone(aligner, entry1, entry2, buf, u32::from(k), max_gap, With(&mut cigar))?;
         if score > best_score {
             best_score = score;
             best_cigar = Some(cigar);
@@ -386,12 +393,12 @@ trait StrategyFactory {
 // ========== Backbone-based alignment strategy ==========
 
 struct BackboneStrategy {
-    kmers: Arc<Vec<SeqKmers>>,
+    kmers: Arc<Vec<SeqKmers256>>,
     buf: Vec<(u32, u32)>,
 }
 
 impl BackboneStrategy {
-    fn new(kmers: Arc<Vec<SeqKmers>>) -> Self {
+    fn new(kmers: Arc<Vec<SeqKmers256>>) -> Self {
         Self {
             kmers,
             buf: Vec::new(),
@@ -414,12 +421,12 @@ impl Strategy for BackboneStrategy {
 }
 
 struct BackboneStrategyFactory {
-    kmers: Arc<Vec<SeqKmers>>,
+    kmers: Arc<Vec<SeqKmers256>>,
 }
 
 impl BackboneStrategyFactory {
     #[inline]
-    fn new(kmers: Arc<Vec<SeqKmers>>) -> Self {
+    fn new(kmers: Arc<Vec<SeqKmers256>>) -> Self {
         Self { kmers }
     }
 }
@@ -469,7 +476,7 @@ struct TransitiveStrategy {
 }
 
 impl TransitiveStrategy {
-    fn new(kmers: Arc<Vec<SeqKmers>>, n_contigs: usize) -> Self {
+    fn new(kmers: Arc<Vec<SeqKmers256>>, n_contigs: usize) -> Self {
         Self {
             backbone_strategy: BackboneStrategy::new(kmers),
             closest: vec![None; n_contigs],
@@ -536,7 +543,7 @@ struct ParallelTransitiveStrategy {
 
 impl ParallelTransitiveStrategy {
     fn new(
-        kmers: Arc<Vec<SeqKmers>>,
+        kmers: Arc<Vec<SeqKmers256>>,
         closest: Arc<Vec<ArcSwapOption<(ContigId, DirectedCigar, f64)>>>,
         cigars: Arc<TriangleMatrix<OnceLock<DirectedCigar>>>,
     ) -> Self {
@@ -599,7 +606,7 @@ impl Strategy for ParallelTransitiveStrategy {
 }
 
 struct TransitiveStrategyFactory {
-    kmers: Arc<Vec<SeqKmers>>,
+    kmers: Arc<Vec<SeqKmers256>>,
     /// For each contig, store its closest other contig, corresponding CIGAR and diversity.
     /// Value is only stored if diversity is not greater than params.transitive_div
     /// Closest other contig will always have smaller index than i.
@@ -608,7 +615,7 @@ struct TransitiveStrategyFactory {
 }
 
 impl TransitiveStrategyFactory {
-    fn new(kmers: Arc<Vec<SeqKmers>>, n_contigs: usize) -> Self {
+    fn new(kmers: Arc<Vec<SeqKmers256>>, n_contigs: usize) -> Self {
         Self {
             kmers,
             closest: Arc::new((0..n_contigs).map(|_| ArcSwapOption::const_empty()).collect()),

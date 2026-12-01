@@ -45,7 +45,7 @@ impl<'a> RefSeq<'a> {
 
 #[inline]
 fn has_unkown_allele(gt: &Genotype) -> bool {
-    gt.iter().copied().all(|allele| !matches!(allele, GenotypeAllele::UnphasedMissing | GenotypeAllele::PhasedMissing))
+    gt.iter().copied().any(|allele| matches!(allele, GenotypeAllele::UnphasedMissing | GenotypeAllele::PhasedMissing))
 }
 
 /// Obtains genotype quality from the record, if present, otherwise returns 0.
@@ -113,12 +113,16 @@ impl Variant {
         gq_type: bcf::header::TagType,
         has_ps: bool,
         ploidy: usize,
+        unknown_allele: &mut u32,
         incorrect_ploidy: &mut u32,
         missing_seq: &mut u32,
         symbolic_alleles: &mut u32,
     ) -> crate::Result<Option<Self>> {
         let genotype = record.genotypes()?.get(sample_id);
-        if has_unkown_allele(&genotype) { return Ok(None) };
+        if has_unkown_allele(&genotype) {
+            *unknown_allele += 1;
+            return Ok(None)
+        };
         if genotype.len() != ploidy {
             *incorrect_ploidy += 1;
             return Ok(None);

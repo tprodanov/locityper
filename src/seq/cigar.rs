@@ -10,7 +10,7 @@ use crate::{
     err::error,
     ext::{
         vec::VecOrNone,
-        opt::{Optional, With, Flag, On, Off},
+        opt::{Optional, With, Without, Flag, On, Off},
     },
     seq::{
         subseq,
@@ -1229,7 +1229,7 @@ impl Cigar {
                         qlen: qpos1,
                         rlen: rpos1,
                     });
-                    aligner.smart_align(ref_seq, rpos1, rpos2, query_seq, qpos1, qpos2, Off, With(new_cigar));
+                    aligner.smart_align(ref_seq, rpos1, rpos2, query_seq, qpos1, qpos2, Without, With(new_cigar));
                     i = j;
                 }
 
@@ -1261,7 +1261,7 @@ impl Cigar {
                 qlen: qpos1,
                 rlen: rpos1,
             });
-            aligner.smart_align(ref_seq, rpos1, rpos2, query_seq, qpos1, qpos2, Off, With(new_cigar));
+            aligner.smart_align(ref_seq, rpos1, rpos2, query_seq, qpos1, qpos2, Without, With(new_cigar));
             i = self.len();
         }
         if let Some(mut new_cigar) = lazy_new_cigar {
@@ -1415,10 +1415,10 @@ impl Cigar {
         const ANCHOR_SIZE: u32 = 5;
         if query_to_ref {
             Self::transfer_alignment(
-                Off, offset, read_cigar, QueryToRef, self, QueryToRef, read_seq, ref_seq, aligner, Off, ANCHOR_SIZE)
+                Off, offset, read_cigar, QueryToRef, self, QueryToRef, read_seq, ref_seq, aligner, Without, ANCHOR_SIZE)
         } else {
             Self::transfer_alignment(
-                Off, offset, read_cigar, QueryToRef, self, RefToQuery, read_seq, ref_seq, aligner, Off, ANCHOR_SIZE)
+                Off, offset, read_cigar, QueryToRef, self, RefToQuery, read_seq, ref_seq, aligner, Without, ANCHOR_SIZE)
         }
     }
 

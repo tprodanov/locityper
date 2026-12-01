@@ -2,7 +2,6 @@ use std::{
     path::Path,
     fmt::{self, Display, Formatter},
     cmp::max,
-    sync::Arc,
 };
 use smallvec::{smallvec, SmallVec};
 use htslib::{
@@ -16,10 +15,11 @@ use crate::{
     err::{error, Error},
     algo::bisect,
     seq::{
+        align::{self, RefEntry},
         interv::ReferenceRegion,
         wfa::Aligner,
     },
-    ext::opt::With,
+    ext::opt::{With, Without},
 };
 use super::{
     GQ_TAG, PS_TAG, SmallVec2,
@@ -111,7 +111,7 @@ impl Display for VarBlocks {
             }
             write!(f, "Block #{}, {} variant(s)", i, end - start)?;
             for var in &self.variants[start..end] {
-                write!(f, "\n  {}", var)?;
+                write!(f, "\n    {}", var)?;
             }
         }
         Ok(())
@@ -389,29 +389,29 @@ impl HintVcf {
         let params = self.params.clone();
         let ref_seq = RefSeq::new(ref_region.start(), ref_seq);
         let mut phase_block = None;
+        let mut unknown_allele = 0;
         let mut incorrect_ploidy = 0;
         let mut missing_seq = 0;
         let mut symbolic_alleles = 0;
 
         for item in self.vcf.records() {
             let record = item.map_err(|e| error!(ParsingError, "Error parsing VCF file ({})", e))?;
-            let Some(record) = Variant::from_record(&record, sample_id, gq_type, has_ps, ploidy,
-                    &mut incorrect_ploidy, &mut missing_seq, &mut symbolic_alleles)?
+            let Some(variant) = Variant::from_record(&record, sample_id, gq_type, has_ps, ploidy,
+                    &mut unknown_allele, &mut incorrect_ploidy, &mut missing_seq, &mut symbolic_alleles)?
                 else { continue };
-            if cluster.last_end <= record.start {
+            if cluster.last_end <= variant.start() {
                 cluster.save(&mut blocks, ref_region, ref_seq, params.min_gq, params.max_len, ploidy);
             }
-            cluster.push(record, &mut phase_block);
+            cluster.push(variant, &mut phase_block);
         }
         cluster.save(&mut blocks, ref_region, ref_seq, params.min_gq, params.max_len, ploidy);
         blocks.pop_last_if_empty();
 
         if incorrect_ploidy > 0 || missing_seq > 0 || symbolic_alleles > 0 {
-            log::warn!(
-                "    skipped hint-vcf records: {} (incorrect ploidy), {} (unknown nucleotides), {} (symbolic alleles)",
-                incorrect_ploidy, missing_seq, symbolic_alleles);
+            log::warn!("    skipped hint-vcf records: {} (unknown genotype), {} (incorrect ploidy), \
+                {} (unknown nucleotides), {} (symbolic alleles)",
+                unknown_allele, incorrect_ploidy, missing_seq, symbolic_alleles);
         }
-        eprintln!("{}", blocks);
         Ok(blocks)
     }
 }
@@ -441,120 +441,172 @@ fn consensus_sequences<'a>(
     }
 }
 
-// /// Aligns two consensus haplotypes to figure out phasing. Returns alignment score.
-// fn align_consensuses(
-//     seq1: &[u8],
-//     seq2: &[u8],
-//     aligner: &Aligner,
-//     buf: &mut Vec<(u32, u32)>,
-// ) -> i32 {
-//     const BACKBONE_K: u8 = 31;
-//     const MAX_GAP: With<u32> = With(200);
-//     if
-// }
+struct Buffers {
+    ploidy: usize,
+    haplotypes: Vec<Vec<u8>>,
+    kmers: Vec<(u32, u64)>,
+    kmer_matches: Vec<(u32, u32)>,
+    scores: Vec<i32>,
+}
+
+impl Buffers {
+    fn new(ploidy: usize) -> Self {
+        Self {
+            ploidy,
+            haplotypes: vec![Vec::new(); 2 * ploidy],
+            kmers: Vec::new(),
+            kmer_matches: Vec::new(),
+            scores: Vec::with_capacity(ploidy * ploidy),
+        }
+    }
+}
+
+const MAX_GAP: With<u32> = With(200);
+
+/// Aligns two consensus haplotypes to figure out phasing. Returns alignment score.
+fn align_consensuses_from_backbone(
+    buffers: &mut Buffers,
+    aligner: &Aligner,
+) {
+    // Need to change `kmers_buffer` second argument type if this value is increased.
+    const BACKBONE_K: u8 = 31;
+    let kmers: Vec<_> = buffers.haplotypes.iter()
+        .map(|seq| align::precompute_kmers(seq, BACKBONE_K, &mut buffers.kmers)).collect();
+    let (seqs1, seqs2) = buffers.haplotypes.split_at(buffers.ploidy);
+    let (kmers1, kmers2) = kmers.split_at(buffers.ploidy);
+    for (seq1, seq1_kmers) in itertools::izip!(seqs1, kmers1) {
+        for (seq2, seq2_kmers) in itertools::izip!(seqs2, kmers2) {
+            align::get_kmer_matches(seq1_kmers, seq2_kmers, &mut buffers.kmer_matches);
+            let score = align::align_from_backbone(aligner, RefEntry::only_seq(seq1), RefEntry::only_seq(seq2),
+                &buffers.kmer_matches, u32::from(BACKBONE_K), MAX_GAP.0, Without)
+                .expect("Could not align consensus haplotypes");
+            buffers.scores.push(score);
+        }
+    }
+}
 
 /// Identify, which of the hint haplotypes is more similar to which of the Locityper haplotypes.
 /// Returns conversion: `conv[hint_haplotype] = locityper_haplotype`, if phasing is possible.
 fn phase_block(
-    block_variants: &[Variant],
     locityper_variants: &[Variant],
+    block_variants: &[Variant],
     ref_seq: RefSeq,
     aligner: &Aligner,
-    backbone_k: u8,
-    ploidy: usize,
-    buffers: &mut (Vec<Vec<u8>>, Vec<(u32, u32)>),
+    buffers: &mut Buffers,
 ) -> Option<SmallVec2<usize>> {
     // Returns None if there were no heterozygous variants, so there is nothing to phase.
     let het_i = block_variants.iter().position(|var| !var.homozygous())?;
     let het_j = block_variants.iter().rposition(|var| !var.homozygous()).unwrap();
-    let het_reg_variants = &block_variants[het_i..=het_j];
-    let mut het_start = het_reg_variants.first().unwrap().start();
-    let mut het_end = het_reg_variants.last().unwrap().end();
+    let hint_variants = &block_variants[het_i..=het_j];
+    let mut het_start = hint_variants.first().unwrap().start();
+    let mut het_end = hint_variants.last().unwrap().end();
     // Returns None if no Locityper variants in the heterozygous region.
     let lt_i = locityper_variants.iter().position(|var| het_start < var.end())?;
     let lt_j = locityper_variants.iter().rposition(|var| var.start() < het_end).unwrap();
     if lt_i > lt_j {
+        eprintln!("    No Locityper variants in the heterozygous region");
         return None;
     }
-    let het_reg_lt_recs = &locityper_variants[lt_i..=lt_j];
-    het_start = het_start.min(locityper_variants.first().unwrap().start());
-    het_end = het_end.max(locityper_variants.last().unwrap().end());
+    let lt_variants = &locityper_variants[lt_i..=lt_j];
+    if lt_variants.iter().all(|var| var.homozygous()) {
+        eprintln!("    All Locityper variants are homozygous");
+        return None;
+    }
 
-    let mut consensuses = &mut buffers.0;
-    consensus_sequences(het_reg_variants, ref_seq, het_start, het_end, &mut consensuses[..ploidy]);
-    consensus_sequences(&locityper_variants[lt_i..lt_j], ref_seq, het_start, het_end, &mut consensuses[ploidy..]);
+    het_start = het_start.min(lt_variants.first().unwrap().start());
+    het_end = het_end.max(lt_variants.last().unwrap().end());
 
-    const BACKBONE_K: u8 = 31;
-    const MAX_GAP: With<u32> = With(200);
-    let max_len = consensuses.iter().map(Vec::len).max().unwrap();
-    let use_backbone = max_len >= 3 * BACKBONE_K as usize;
-    let mut kmer_matches = &mut buffers.1;
-    // let mut scores = Vec::with_capacity(ploidy * ploidy);
-    // for i in 0..ploidy {
-        // for j in 0..ploidy {
-            // let score = if use_backbone {
+    let (lt_haps, hint_haps) = buffers.haplotypes.split_at_mut(buffers.ploidy);
+    consensus_sequences(lt_variants, ref_seq, het_start, het_end, lt_haps);
+    consensus_sequences(hint_variants, ref_seq, het_start, het_end, hint_haps);
 
-            // } else {
-            //     aligner.smart_align(entry1.seq, i1, n1, entry2.seq, j1, n2, With(max_gap), &mut cigar)
-            // };
-        // }
-    // }
-    // for i in 0..ploidy {
-    //     for j
-    // }
-    // for i in 0..ploidy {
-    //     for j in 0..ploidy {
-    //         if max_len < 3 * backbone_k as usize {
-    //             aligner.smart_align(entry1.seq, i1, n1, entry2.seq, j1, n2, With(max_gap), &mut cigar)
-    //         }
-    //     }
-    // }
-    todo!()
+    buffers.scores.clear();
+    let max_len = buffers.haplotypes.iter().map(Vec::len).max().unwrap();
+    eprintln!("    Haplotypes (max len {}):", max_len);
+    for seq in &buffers.haplotypes {
+        eprintln!("        {}", std::str::from_utf8(seq).unwrap());
+    }
+    const BACKBONE_THRESH: usize = 512;
+    if max_len >= BACKBONE_THRESH {
+        align_consensuses_from_backbone(buffers, aligner);
+    } else {
+        let (seqs1, seqs2) = buffers.haplotypes.split_at(buffers.ploidy);
+        for seq1 in seqs1 {
+            for seq2 in seqs2 {
+                let score = aligner.smart_align(seq1, 0, seq1.len() as u32, seq2, 0, seq2.len() as u32,
+                    MAX_GAP, Without);
+                buffers.scores.push(score);
+            }
+        }
+    }
+    eprintln!("    Alignment scores {:?}", buffers.scores);
+    None
 }
 
 fn process_block(
-    block_ps: Option<i32>,
-    block_variants: &[Variant],
+    // block_ps: Option<i32>,
     locityper_variants: &[Variant],
+    block_variants: &[Variant],
     ref_seq: RefSeq,
-    writer: &bcf::Writer,
-    new_records: &mut Vec<Record>,
+    aligner: &Aligner,
+    new_variants: &mut Vec<Variant>,
+    buffers: &mut Buffers,
 ) -> crate::Result<()> {
+    eprintln!("=== Processing next block ===");
+    eprintln!("Locityper variants:");
+    for var in locityper_variants {
+        eprintln!("    {}", var);
+    }
+    eprintln!("Hint variants:");
+    for var in block_variants {
+        eprintln!("    {}", var);
+    }
     if locityper_variants.is_empty() {
+        eprintln!("  * Case A: No Locityper variants");
         // Case 1: No Locityper records.
-        for var in block_variants.iter().filter(|var| !var.homozygous_reference()) {
-            new_records.push(var.create_record(writer)?);
-        }
+        // for var in block_variants.iter().filter(|var| !var.homozygous_reference()) {
+        //     new_records.push(var.create_record(writer)?);
+        // }
+        // [TODO] Simply copy variants.
         return Ok(());
     }
+    eprintln!("  * Case B: There are Locityper variants");
+    let phasing = phase_block(locityper_variants, block_variants, ref_seq, aligner, buffers);
+    eprintln!("=-= Identified phasing: {:?}", phasing);
     Ok(())
 }
 
-// /// Combine Locityper variants with variant blocks from the hint VCF.
-// pub fn combine(
-//     header: &Arc<bcf::header::HeaderView>,
-//     mut locityper_recs: Vec<Record>,
-//     blocks: &VarBlocks,
-//     ref_region: &ReferenceRegion,
-//     ref_seq: &[u8],
-// ) -> crate::Result<Vec<Record>> {
-//     let n = locityper_recs.len();
-//     let ref_seq = RefSeq::new(ref_region.start, ref_seq);
-//     let variants = &blocks.variants;
-//     let mut new_records = Vec::new();
-//     let copied_up_to = 0;
+/// Combine Locityper variants with variant blocks from the hint VCF.
+pub fn combine(
+    locityper_variants: &[Variant],
+    blocks: &VarBlocks,
+    ref_region: &ReferenceRegion,
+    ref_seq: &[u8],
+    ploidy: usize,
+) -> crate::Result<Vec<Variant>> {
+    const ALIGNER_ACCURACY: u8 = 6;
+    const ALIGNER_BAND: Option<i32> = Some(20);
+    let aligner = Aligner::new(Default::default(), ALIGNER_ACCURACY, ALIGNER_BAND, false);
 
-//     for &(start_ix, end_ix) in &blocks.blocks {
-//         assert!(start_ix < end_ix);
-//         let block_variants = &variants[start_ix..end_ix];
-//         let start = block_variants.first().unwrap().start;
-//         let end = block_variants.last().unwrap().end;
-//         let block_ps = (block_variants.len() > 1).then_some(start);
-//         let i = bisect::right_by(&locityper_recs, |rec| (rec.end() as u32).cmp(&start));
-//         let j = bisect::position_of(&locityper_recs, |rec| end <= rec.pos() as u32, i, n);
-//         new_records.extend_from_slice(&locityper_recs[copied_up_to..i]);
-//         // [TODO] Update copied_up_to. (at least i).
-//         // [TODO] Add source.
-//     }
-//     Ok(new_records)
-// }
+    let mut buffers = Buffers::new(ploidy);
+    let n = locityper_variants.len();
+    let ref_seq = RefSeq::new(ref_region.start(), ref_seq);
+    let variants = &blocks.variants;
+    let mut new_variants = Vec::new();
+    let copied_up_to = 0;
+
+    for &(start_ix, end_ix) in &blocks.blocks {
+        assert!(start_ix < end_ix);
+        let block_variants = &variants[start_ix..end_ix];
+        let start = block_variants.first().unwrap().start;
+        let end = block_variants.last().unwrap().end;
+        let block_ps = (block_variants.len() > 1).then_some(start);
+        let i = bisect::right_by(&locityper_variants, |var| var.end().cmp(&start));
+        let j = bisect::position_of(&locityper_variants, |var| end <= var.start(), i, n);
+        // new_records.extend_from_slice(&locityper_variants[copied_up_to..i]); [TODO] Copy variants from Locityper
+        // [TODO] Update copied_up_to. (at least i).
+        // [TODO] Add source.
+        process_block(&locityper_variants[i..j], block_variants, ref_seq, &aligner, &mut new_variants, &mut buffers)?;
+    }
+    Ok(new_variants)
+}

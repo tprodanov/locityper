@@ -426,13 +426,13 @@ impl VarRanges {
         (unique_ranges, merged_ranges)
     }
 
-    pub fn generate_variants(
+    pub fn generate_variants<Anything>(
         &self,
         shift: u32,
         ref_ranges: &[(u32, u32)],
         ref_seq: &[u8],
         contig_set: &ContigSet,
-        groupped_haps: &[(String, Vec<Option<ContigId>>)],
+        groupped_haps: &[(Anything, Vec<Option<ContigId>>)],
     ) -> crate::Result<Vec<Variant>> {
         let hap_ranges = self.get_hap_ranges(&ref_ranges);
         let ploidy = groupped_haps.iter().map(|(_, ids)| ids.len()).max().unwrap_or(0);
@@ -527,12 +527,6 @@ pub(super) fn create_vcf_header<'a>(
     }
     header.push_record(b"##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">");
     header
-}
-
-pub(super) fn create_header_view(header: &bcf::Header) -> Arc<bcf::header::HeaderView> {
-    // duplicates the header, so the copy is synced.
-    let inner = unsafe { htslib::htslib::bcf_hdr_dup(header.inner_ptr()) };
-    Arc::new(unsafe { bcf::header::HeaderView::from_ptr(inner) })
 }
 
 pub(super) fn write_vcf(

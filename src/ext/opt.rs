@@ -42,7 +42,10 @@ pub trait Optional<T> {
     fn get_mut(&mut self) -> Option<&mut T>;
 }
 
-impl<T> Optional<T> for Off {
+#[derive(Clone, Copy, Default)]
+pub struct Without;
+
+impl<T> Optional<T> for Without {
     type Flag = Off;
 
     #[inline(always)]
@@ -69,4 +72,28 @@ impl<T> Optional<T> for With<T> {
 
     #[inline(always)]
     fn get_mut(&mut self) -> Option<&mut T> { Some(&mut self.0) }
+}
+
+/// Allows to reborrow mutable reference, wrapped in `With`.
+pub trait ReborrowOpt<T: ?Sized> {
+    type Borrow<'a>: Optional<&'a mut T> where Self: 'a, T: 'a;
+
+    /// Temporarily borrows mutable reference.
+    fn reborrow(&mut self) -> Self::Borrow<'_>;
+}
+
+impl<'b, T: ?Sized> ReborrowOpt<T> for With<&'b mut T> {
+    type Borrow<'a> = With<&'a mut T> where Self: 'a, T: 'a;
+
+    #[inline(always)]
+    fn reborrow(&mut self) -> With<&mut T> {
+        With(&mut *self.0)
+    }
+}
+
+impl<T: ?Sized> ReborrowOpt<T> for Without {
+    type Borrow<'a> = Without where Self: 'a, T: 'a;
+
+    #[inline(always)]
+    fn reborrow(&mut self) -> Without { Without }
 }
