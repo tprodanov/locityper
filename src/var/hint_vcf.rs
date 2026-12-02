@@ -1,7 +1,7 @@
 use std::{
     path::Path,
     fmt::{self, Display, Formatter},
-    cmp::{max, Reverse},
+    cmp::{min, max, Reverse},
 };
 use smallvec::{smallvec, SmallVec};
 use htslib::{
@@ -33,7 +33,7 @@ use super::{
 pub struct Params {
     pub sample: Option<String>,
     pub min_gq: i32,
-    pub max_len: u32,
+    pub incorporate_len: u32,
 }
 
 impl Default for Params {
@@ -41,7 +41,7 @@ impl Default for Params {
         Self {
             sample: None,
             min_gq: 10,
-            max_len: 50,
+            incorporate_len: 25,
         }
     }
 }
@@ -221,6 +221,14 @@ fn process_cluster(
     }
 }
 
+/// Calculates approximate effect end of a variant.
+/// It is calculated by adding at most 5 bp to the reference end position, if alt allele is an insertion.
+fn effect_end(variant: &Variant) -> u32 {
+    /// For insertions, extend end position by at most this size.
+    const EFFECT_PADDING: u32 = 5;
+    min(variant.start() + variant.max_len(), variant.end() + EFFECT_PADDING)
+}
+
 struct Cluster {
     last_end: u32,
     /// Does this cluster connect to the previous one via phase blocks?
@@ -265,7 +273,7 @@ impl Cluster {
             }
             *current_phase_block = variant.phase_block();
         }
-        self.last_end = self.last_end.max(variant.start() + variant.max_len());
+        self.last_end = self.last_end.max(effect_end(&variant));
         self.variants.push(variant);
     }
 
@@ -456,6 +464,9 @@ struct Buffers {
     scores: Vec<i32>,
     /// Vector 0..ploidy, used for generating permutations.
     zero_to_ploidy: Vec<usize>,
+
+    match_buffer1: Vec<u32>,
+    match_buffer2: Vec<Option<u32>>,
 }
 
 impl Buffers {
@@ -467,6 +478,8 @@ impl Buffers {
             kmer_matches: Vec::new(),
             scores: Vec::with_capacity(ploidy * ploidy),
             zero_to_ploidy: (0..ploidy).collect(),
+            match_buffer1: Vec::new(),
+            match_buffer2: Vec::new(),
         }
     }
 }
@@ -495,11 +508,10 @@ fn align_consensuses_from_backbone(
     }
 }
 
-/// Conversion: `conv[hint_haplotype] = locityper_haplotype`, if phasing is possible.
+/// New-to-old convertion: `conv[locityper_haplotype] = hint_haplotype`, if phasing is possible.
 type Phasing = Option<SmallVec2<usize>>;
 
 /// Identify, which of the hint haplotypes is more similar to which of the Locityper haplotypes.
-/// Returns conversion: `conv[hint_haplotype] = locityper_haplotype`, if phasing is possible.
 fn phase_block(
     locityper_variants: &[Variant],
     hint_variants: &[Variant],
@@ -585,14 +597,15 @@ fn phase_block(
 }
 
 /// Tries to identify relations between Locityper and Hint haplotypes for each variant block.
+/// Returns phasings and phase block identificator for each subregion.
 fn phase_blocks(
     locityper_variants: &[Variant],
     blocks: &VarBlocks,
     ref_seq: RefSeq,
     buffers: &mut Buffers,
-) -> Vec<Phasing> {
+) -> Vec<(Phasing, Option<i32>)> {
     if buffers.ploidy < 2 {
-        return vec![None; blocks.blocks.len()];
+        return vec![(None, None); blocks.blocks.len()];
     }
     const ALIGNER_ACCURACY: u8 = 6;
     const ALIGNER_BAND: Option<i32> = Some(20);
@@ -608,134 +621,151 @@ fn phase_blocks(
         let phasing = if i < j {
             phase_block(&locityper_variants[i..j], block_variants, ref_seq, &aligner, buffers)
         } else { None };
-        block_phases.push(phasing);
+        // If there is more than 1 variant, use the position of the first variant as phase identificator
+        // (+1 if the same as the start of the region).
+        let block_phase_set = (end_ix - start_ix > 1).then_some(start as i32 + 1 + i32::from(start == ref_seq.start()));
+        // If there is phasing, replace phase identificator with the start of the region,
+        // otherwise, use block phase id.
+        let phase_set = phasing.as_ref().map(|_| ref_seq.start() as i32 + 1).or(block_phase_set);
+        block_phases.push((phasing, phase_set));
     }
     block_phases
 }
 
-// fn add_locityper_variants(
-//     locityper_variants: &[Variant],
-//     phase_block: i32,
-//     new_variants: &mut Vec<Variant>,
-// ) {
+fn add_locityper_variants(
+    locityper_variants: &[Variant],
+    region_start: i32,
+    new_variants: &mut Vec<Variant>,
+    source: u8,
+) {
+    eprintln!("Saving Locityper variants");
+    for var in locityper_variants {
+        let mut new_var = var.clone();
+        new_var.custom_data_mut().clear();
+        new_var.custom_data_mut().push(source);
+        new_var.set_phase_block(Some(region_start));
+        eprintln!("    {}", new_var);
+        new_variants.push(new_var);
+    }
+}
 
-// }
+fn add_hint_variants(
+    blocks: &VarBlocks,
+    i: usize,
+    j: usize,
+    block_phases: &[(Phasing, Option<i32>)],
+    new_variants: &mut Vec<Variant>,
+) {
+    eprintln!("Saving Pangenie variants");
+    for (var, &var_block) in itertools::izip!(&blocks.variants[i..j], &blocks.variant_block[i..j]) {
+        if var.homozygous_reference() {
+            eprintln!("    Skipping homozygous reference variant {}", var);
+            continue;
+        }
+        let mut new_var = var.clone();
+        new_var.custom_data_mut().clear();
+        new_var.custom_data_mut().push(b'h');
 
-// fn add_hint_variants(
-//     hint_variants: &[Variant],
-//     phasing: &Option<SmallVec2<usize>>,
-//     phase_block: i32,
-//     new_variants: &mut Vec<Variant>,
-// ) {
-//     for var in hint_variants {
-//         if !var.homozygous_reference() {
-//             let mut new_var = var.clone();
-//             new_var.custom_data_mut().clear();
-//             new_var.custom_data_mut().push(b'h');
-//             new_variants.push(new_var);
-//         }
-//     }
-// }
+        let (phasing, phase_set) = &block_phases[var_block];
+        if let Some(conversion) = &phasing {
+            eprintln!("    Apply phasing {:?} to {}", conversion, var);
+            new_var.apply_phasing(conversion);
+        } else if phase_set.is_none() && !new_var.homozygous() {
+            new_var.make_unphased();
+        }
+        new_var.set_phase_block(if new_var.phased() { *phase_set } else { None });
+        eprintln!("    {}", new_var);
+        new_variants.push(new_var);
+    }
+}
 
-// fn reconcile_overlapping(
-//     locityper_variants: &[Variant],
-//     hint_variants: &[Variant],
-//     phasing: &Option<SmallVec2<usize>>,
-//     phase_block: i32,
-//     new_variants: &mut Vec<Variant>,
-// ) {
+fn reconcile_overlapping(
+    locityper_variants: &[Variant],
+    blocks: &VarBlocks,
+    i: usize,
+    j: usize,
+    region_start: i32,
+    block_phases: &[(Phasing, Option<i32>)],
+    new_variants: &mut Vec<Variant>,
+    trust_len: u32,
+    buffers: &mut Buffers,
+) {
+    // [NOTE] Can make more complicated later.
+    let hint_variants = &blocks.variants[i..j];
+    eprintln!("Reconciling variants:");
+    for var in locityper_variants {
+        eprintln!(" L: {}", var);
+    }
+    for var in hint_variants {
+        eprintln!(" P: {}", var);
+    }
+    let sum_max_len: u32 = itertools::chain!(locityper_variants, hint_variants).map(|var| var.max_len()).sum();
+    if sum_max_len > trust_len << 1 {
+        // Region too big, use Locityper variants.
+        add_locityper_variants(locityper_variants, region_start, new_variants, b'l');
+    } else if locityper_variants.len() == 1 && hint_variants.len() == 1
+        && let locityper_var = locityper_variants.first().unwrap() && let hint_var = hint_variants.first().unwrap()
+        && locityper_var.matches_another(hint_var, &mut buffers.match_buffer1, &mut buffers.match_buffer2)
+    {
+        add_locityper_variants(locityper_variants, region_start, new_variants, b'b');
+    } else {
+        add_hint_variants(blocks, i, j, block_phases, new_variants);
+    }
+}
 
-// }
+fn combine_variants(
+    locityper_variants: &[Variant],
+    blocks: &VarBlocks,
+    region_start: i32,
+    block_phases: &[(Phasing, Option<i32>)],
+    trust_len: u32,
+    buffers: &mut Buffers,
+) -> Vec<Variant> {
+    let mut new_variants = Vec::new();
+    let n = locityper_variants.len();
+    let hint_variants = &blocks.variants;
+    let m = hint_variants.len();
+    let mut i1 = 0;
+    let mut i2 = 0;
+    while i1 < n || i2 < m {
+        let mut j1 = i1;
+        let mut j2 = i2;
+        let range1 = locityper_variants.get(i1).map(|v| (v.start(), Reverse(effect_end(v))));
+        let range2 = hint_variants.get(i2).map(|u| (u.start(), Reverse(effect_end(u))));
+        // [RUSTVER] Can use `Option::reduce` once stabilized.
+        let min_range = match (range1, range2) {
+            (Some(r1), Some(r2)) => min(r1, r2),
+            (Some(r1), None) => r1,
+            (None, Some(r2)) => r2,
+            (None, None) => unreachable!(),
+        };
+        let mut end = min_range.1.0; // Second element, then extract from Reverse.
 
-// fn combine_variants(
-//     locityper_variants: &[Variant],
-//     hint_variants: &[Variant],
-//     phasing: Option<SmallVec2<usize>>,
-//     region_start: i32,
-//     new_variants: &mut Vec<Variant>,
-// ) {
-//     // let phase_block = if phasing.is_some() { region_start } else {
-//     //     match (locityper_variants.get())
-//     // }
-//     const PADDING: u32 = 5;
-//     let n = locityper_variants.len();
-//     let m = hint_variants.len();
-//     let mut i1 = 0;
-//     let mut i2 = 0;
-//     while i1 < n || i1 < m {
-//         let mut j1 = i1;
-//         let mut j2 = i2;
-//         let mut end = match (locityper_variants.get(i1), hint_variants.get(i2)) {
-//             (Some(v), Some(u)) if (v.start(), Reverse(v.end())) <= (u.start(), Reverse(u.end())) => {
-//                 j1 += 1;
-//                 v.end()
-//             }
-//             (Some(v), None) => {
-//                 j1 += 1;
-//                 v.end()
-//             }
-//             (_, Some(u)) => {
-//                 j2 += 1;
-//                 u.end()
-//             }
-//             _ => unreachable!(),
-//         };
-//         loop {
-//             if let Some(v) = locityper_variants.get(j1) && v.start() + PADDING < end {
-//                 j1 += 1;
-//                 end = max(end, v.end());
-//             } else if let Some(u) = hint_variants.get(j2) && u.start() + PADDING < end {
-//                 j2 += 1;
-//                 end = max(end, u.end());
-//             } else {
-//                 break;
-//             }
-//         }
+        loop {
+            if let Some(v) = locityper_variants.get(j1) && v.start() < end {
+                j1 += 1;
+                end = max(end, effect_end(v));
+            } else if let Some(u) = hint_variants.get(j2) && u.start() < end {
+                j2 += 1;
+                end = max(end, effect_end(u));
+            } else {
+                break;
+            }
+        }
 
-//         if i1 == j1 {
-//             add_hint_variants(&hint_variants[i2..j2], &phasing, phase_block, new_variants);
-//         } else if i2 == j2 {
-//             add_locityper_variants(&locityper_variants[i1..j1], phase_block, new_variants);
-//         } else {
-//             reconcile_overlapping(&locityper_variants[i1..j1], &hint_variants[i2..j2],
-//                 &phasing, phase_block, new_variants);
-//         }
-//         i1 = j1;
-//         i2 = j2;
-//     }
-// }
-
-// fn process_block(
-//     // block_ps: Option<i32>,
-//     locityper_variants: &[Variant],
-//     hint_variants: &[Variant],
-//     ref_seq: RefSeq,
-//     aligner: &Aligner,
-//     new_variants: &mut Vec<Variant>,
-//     buffers: &mut Buffers,
-// ) -> crate::Result<()> {
-//     eprintln!("=== Processing next block ===");
-//     eprintln!("Locityper variants:");
-//     for var in locityper_variants {
-//         eprintln!("    {}", var);
-//     }
-//     eprintln!("Hint variants:");
-//     for var in hint_variants {
-//         eprintln!("    {}", var);
-//     }
-
-//     if locityper_variants.is_empty() {
-//         eprintln!("  * Case A: No Locityper variants");
-//         // Case 1: No Locityper records.
-//         let phase_block = Some(hint_variants.first().expect("At least one variant expected").start() + 1);
-//         add_hint_variants(hint_variants, None, phase_block, new_variants);
-//         return Ok(());
-//     }
-//     eprintln!("  * Case B: There are Locityper variants");
-//     let phasing = phase_block(locityper_variants, hint_variants, ref_seq, aligner, buffers);
-//     eprintln!("=-= Identified phasing: {:?}", phasing);
-//     Ok(())
-// }
+        if i1 == j1 {
+            add_hint_variants(&blocks, i2, j2, block_phases, &mut new_variants);
+        } else if i2 == j2 {
+            add_locityper_variants(&locityper_variants[i1..j1], region_start, &mut new_variants, b'l');
+        } else {
+            reconcile_overlapping(&locityper_variants[i1..j1], &blocks, i2, j2,
+                region_start, block_phases, &mut new_variants, trust_len, buffers);
+        }
+        i1 = j1;
+        i2 = j2;
+    }
+    new_variants
+}
 
 /// Combine Locityper variants with variant blocks from the hint VCF.
 pub fn combine(
@@ -744,10 +774,25 @@ pub fn combine(
     ref_region: &ReferenceRegion,
     ref_seq: &[u8],
     ploidy: usize,
+    trust_len: u32,
 ) -> crate::Result<Vec<Variant>> {
     let mut buffers = Buffers::new(ploidy);
     let ref_seq = RefSeq::new(ref_region.start(), ref_seq);
     let block_phases = phase_blocks(locityper_variants, blocks, ref_seq, &mut buffers);
+    let new_vars = combine_variants(locityper_variants, blocks, ref_seq.start() as i32, &block_phases, trust_len,
+        &mut buffers);
+    Ok(new_vars)
+}
 
-    Ok(Vec::new())
+pub fn process_custom_data(record: &mut Record, custom_data: &[u8]) -> crate::Result<()> {
+    if let Some(&source_char) = custom_data.first() {
+        let source = match source_char {
+            b'l' => "locityper",
+            b'h' => "hint",
+            b'b' => "locityper+hint",
+            _ => panic!("Unexpected custom data (first character {})", source_char as char),
+        };
+        record.push_format_string(b"source", &[source.as_bytes()])?;
+    }
+    Ok(())
 }

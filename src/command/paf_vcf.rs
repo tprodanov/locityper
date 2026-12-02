@@ -21,7 +21,7 @@ use crate::{
         cigar::{Cigar, Operation},
         contigs::{ContigId, ContigNames, ContigSet, DiscardedHaplotypes},
     },
-    var::Variant,
+    var::{self, Variant},
     algo::{bisect, HashMap, IntMap},
     math::ifelse0,
     command::paths,
@@ -510,49 +510,6 @@ fn get_hap_ranges(ref_ranges: &[(u32, u32)], hap_vars: &[VarRange]) -> Vec<Optio
     hap_ranges
 }
 
-pub(super) fn create_vcf_header<'a>(
-    chrom: &str,
-    length: Option<u32>,
-    samples: impl Iterator<Item = &'a str>,
-) -> Header {
-    let mut header = Header::new();
-    let contig_line = match length {
-        Some(l) => format!("##contig=<ID={},length={}>", chrom, l),
-        None => format!("##contig=<ID={}>", chrom),
-    };
-    header.push_record(contig_line.as_bytes());
-    for sample in samples {
-        header.push_sample(sample.as_bytes());
-    }
-    header.push_record(b"##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">");
-    header
-}
-
-pub(super) fn write_vcf(
-    vcf_filename: impl AsRef<Path>,
-    header: &bcf::header::Header,
-    variants: &[Variant],
-) -> crate::Result<()>
-{
-    let vcf_filename = vcf_filename.as_ref();
-    let tmp_filename = ext::sys::temp_filename(vcf_filename);
-    let bgzip = vcf_filename.extension().and_then(OsStr::to_str) == Some("gz");
-    let mut writer = bcf::Writer::from_path(&tmp_filename, header, !bgzip, bcf::Format::Vcf)?;
-    for var in variants {
-        let record = var.create_record(&writer)?;
-        writer.write(&record)?;
-    }
-    std::mem::drop(writer);
-
-    std::fs::rename(&tmp_filename, vcf_filename).map_err(add_path!(tmp_filename, vcf_filename))?;
-    if bgzip {
-        if let Err(e) = htslib::bcf::index::build(vcf_filename, None, 1, htslib::bcf::index::Type::Tbx) {
-            log::error!("Could not construct tabix index for VCF file {}: {}", ext::fmt::path(vcf_filename), e);
-        }
-    }
-    Ok(())
-}
-
 /// Groups haplotypes into samples.
 /// Returns
 /// - vector of samples (name, vector [contig index or None if missing]),
@@ -641,13 +598,13 @@ pub(super) fn convert_to_vcf(
     let vars = VarRanges::from_paf(paf_filename, &contig_set, ref_id)?;
     let (unique_ranges, merged_ranges) = vars.get_ref_ranges();
 
-    let header = create_vcf_header(&chrom, None, groupped_haps.iter().map(|(name, _)| name as &str));
+    let header = var::create_vcf_header(&chrom, None, groupped_haps.iter().map(|(name, _)| name as &str));
     let ref_seq = contig_set.get_seq(ref_id);
     let merged_records = vars.generate_variants(shift, &merged_ranges, ref_seq, contig_set, &groupped_haps)?;
-    write_vcf(&out_merged, &header, &merged_records)?;
+    var::write_vcf(&out_merged, &header, &merged_records)?;
     if let Some(separate_vcf_fname) = &out_separate {
         let sep_records = vars.generate_variants(shift, &unique_ranges, ref_seq, contig_set, &groupped_haps)?;
-        write_vcf(&separate_vcf_fname, &header, &sep_records)?;
+        var::write_vcf(&separate_vcf_fname, &header, &sep_records)?;
     }
     Ok(())
 }

@@ -3,18 +3,23 @@ pub mod hint_vcf;
 use std::{
     cell::OnceCell,
     fmt::{self, Display, Formatter},
+    ffi::OsStr,
+    path::Path,
 };
 use smallvec::{smallvec, SmallVec};
 use htslib::{
     bcf::{
         self,
         record::{Record, Genotype, GenotypeAllele},
+        header::Header,
     },
 };
 use crate::{
     seq::{
         self, subseq,
     },
+    err::{add_path},
+    ext,
 };
 
 /// Wrapper around a slice of the reference sequence.
@@ -40,6 +45,11 @@ impl<'a> RefSeq<'a> {
         let start = start.checked_sub(self.shift)? as usize;
         let end = (end - self.shift) as usize;
         (end <= self.seq.len()).then(|| &self.seq[start..end])
+    }
+
+    #[inline]
+    pub fn start(&self) -> u32 {
+        self.shift
     }
 }
 
@@ -259,6 +269,23 @@ impl Variant {
         self.phased
     }
 
+    pub fn apply_phasing(&mut self, new_to_old: &[usize]) {
+        assert_eq!(self.genotype.len(), new_to_old.len());
+        let new_genotype = new_to_old.iter()
+            .map(|&i| GenotypeAllele::Phased(self.genotype[i].index().expect("Undefined allele") as i32))
+            .collect();
+        self.genotype = new_genotype;
+        self.phased = true;
+    }
+
+    pub fn make_unphased(&mut self) {
+        if self.phased {
+            self.phased = false;
+            self.genotype.iter_mut()
+                .for_each(|a| *a = GenotypeAllele::Unphased(a.index().expect("Undefined allele") as i32));
+        }
+    }
+
     /// Returns true if this variant is homozygous.
     /// Calling genotype_mut resets the value.
     pub fn homozygous(&self) -> bool {
@@ -282,6 +309,41 @@ impl Variant {
     pub fn custom_data_mut(&mut self) -> &mut SmallVec<[u8; 16]> {
         &mut self.custom_data
     }
+
+    /// Not accounting for phasing, these two variants are identical.
+    /// Specifically, start and end positions are the same, as well as the multisets of alleles.
+    pub fn matches_another(
+        &self,
+        other: &Variant,
+        buffer: &mut Vec<u32>,
+        cache: &mut Vec<Option<u32>>,
+    ) -> bool {
+        let ploidy = self.genotype.len();
+        if self.start != other.start || self.end != other.end || ploidy != other.genotype.len() {
+            return false
+        };
+
+        buffer.clear();
+        buffer.extend(self.genotype.iter().map(|a| a.index().expect("Undefined allele")));
+
+        cache.clear();
+        cache.push(Some(0));
+        cache.resize(ploidy, None);
+        for allele in other.genotype.iter() {
+            let i = allele.index().expect("Undefined allele") as usize;
+            let allele_seq = &other.alleles[i];
+            // [RUSTVER] Replace with Option::get_or_try_insert_with
+            let j = *cache[i].get_or_insert_with(||
+                self.alleles[1..].iter().position(|s| allele_seq == s).map(|j| j as u32 + 1).unwrap_or(u32::MAX));
+            if j == u32::MAX { return false };
+            buffer.push(j);
+        }
+
+        let (first, second) = buffer.split_at_mut(ploidy);
+        first.sort_unstable();
+        second.sort_unstable();
+        first == second
+    }
 }
 
 impl Display for Variant {
@@ -295,4 +357,62 @@ impl Display for Variant {
         }
         write!(f, " {:?} GQ {:?}", self.genotype, self.genotype_qual)
     }
+}
+
+/// Creates a VCF header with a single chromosome, optional length, and an iterator over sample names.
+pub fn create_vcf_header<'a>(
+    chrom: &str,
+    length: Option<u32>,
+    samples: impl Iterator<Item = &'a str>,
+) -> Header {
+    let mut header = Header::new();
+    let contig_line = match length {
+        Some(l) => format!("##contig=<ID={},length={}>", chrom, l),
+        None => format!("##contig=<ID={}>", chrom),
+    };
+    header.push_record(contig_line.as_bytes());
+    for sample in samples {
+        header.push_sample(sample.as_bytes());
+    }
+    header.push_record(b"##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">");
+    header
+}
+
+/// Writes VCF file given a list of variants.
+/// In comparison to `write_vcf`, this function allows to add additional changes to the record based on the
+/// variant custom data.
+pub fn write_vcf_with_custom_data(
+    vcf_filename: impl AsRef<Path>,
+    header: &bcf::header::Header,
+    variants: &[Variant],
+    process_custom_data: impl Fn(&mut Record, &[u8]) -> crate::Result<()>, // Second argument: variant.custom_data()
+) -> crate::Result<()>
+{
+    let vcf_filename = vcf_filename.as_ref();
+    let tmp_filename = ext::sys::temp_filename(vcf_filename);
+    let bgzip = vcf_filename.extension().and_then(OsStr::to_str) == Some("gz");
+    let mut writer = bcf::Writer::from_path(&tmp_filename, header, !bgzip, bcf::Format::Vcf)?;
+    for var in variants {
+        let mut record = var.create_record(&writer)?;
+        process_custom_data(&mut record, var.custom_data())?;
+        writer.write(&record)?;
+    }
+    std::mem::drop(writer);
+
+    std::fs::rename(&tmp_filename, vcf_filename).map_err(add_path!(tmp_filename, vcf_filename))?;
+    if bgzip {
+        if let Err(e) = htslib::bcf::index::build(vcf_filename, None, 1, htslib::bcf::index::Type::Tbx) {
+            log::error!("Could not construct tabix index for VCF file {}: {}", ext::fmt::path(vcf_filename), e);
+        }
+    }
+    Ok(())
+}
+
+#[inline]
+pub fn write_vcf(
+    vcf_filename: impl AsRef<Path>,
+    header: &bcf::header::Header,
+    variants: &[Variant],
+) -> crate::Result<()> {
+    write_vcf_with_custom_data(vcf_filename, header, variants, |_, _| Ok(()))
 }
