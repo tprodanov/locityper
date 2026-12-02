@@ -1,15 +1,14 @@
 use std::{
     path::{Path, PathBuf},
     time::Instant,
-    ffi::OsStr,
 };
 use colored::Colorize;
 use regex::Regex;
 use htslib::{
-    bcf::{self, header::Header, record::GenotypeAllele},
+    bcf::record::GenotypeAllele,
 };
 use crate::{
-    err::{error, add_path, validate_param},
+    err::{error, validate_param},
     ext::{
         self,
         fmt::PrettyU32,
@@ -22,7 +21,7 @@ use crate::{
         contigs::{ContigId, ContigNames, ContigSet, DiscardedHaplotypes},
     },
     var::{self, Variant},
-    algo::{bisect, HashMap, IntMap},
+    algo::{bisect, HashMap, HashSet, IntMap, IntSet},
     math::ifelse0,
     command::paths,
 };
@@ -36,6 +35,7 @@ struct Args {
     out_separate: Option<PathBuf>,
     ref_hap: Option<String>,
     region: String,
+    samples: HashSet<String>,
 }
 
 impl Default for Args {
@@ -49,6 +49,7 @@ impl Default for Args {
             out_separate: None,
             ref_hap: None,
             region: String::from("auto"),
+            samples: HashSet::default(),
         }
     }
 }
@@ -104,6 +105,8 @@ fn print_help() {
         "-o, --output".green(), "FILE [FILE]".yellow());
 
     println!("\n{}", "Optional arguments:".bold());
+    println!("    {:KEY$} {:VAL$}  Only calculate haplotypes for these samples.",
+        "-s, --samples".green(), "STR+".yellow());
     println!("    {:KEY$} {:VAL$}  Reference haplotypes name. Optional if\n\
         {EMPTY}  <-i directory>/ref.bed or -R region.bed contain haplotype name\n\
         {EMPTY}  in the format \"ref-hap=...\" in one of the columns.",
@@ -139,6 +142,11 @@ fn parse_args(argv: &[String]) -> crate::Result<Args> {
                 args.out_merged = Some(values.next().expect("First argument is always present").parse()?);
                 if let Some(val) = values.next() {
                     args.out_separate = Some(val.parse()?);
+                }
+            }
+            Short('s') | Long("sample") | Long("samples") => {
+                for val in parser.values()? {
+                    args.samples.insert(val.parse()?);
                 }
             }
             Short('r') | Long("ref-hap") => args.ref_hap = Some(parser.value()?.parse()?),
@@ -335,6 +343,7 @@ impl VarRanges {
         paf_filename: &Path,
         contig_set: &ContigSet,
         ref_id: ContigId,
+        active_contigs: &IntSet<ContigId>,
     ) -> crate::Result<Self> {
         let contigs = contig_set.contigs();
         let mut this = Self::default();
@@ -358,6 +367,9 @@ impl VarRanges {
             } else {
                 continue
             };
+            if !active_contigs.contains(&hap_id) {
+                continue;
+            }
             if !entry.full_positive_alignment() {
                 log::warn!("Alignment between {} and {} is on the reverse strand or does not fully cover both sequences",
                     contigs.get_name(hap_id), ref_hap);
@@ -379,9 +391,9 @@ impl VarRanges {
             }
             this.add_haplotype_ranges(ref_seq, hap_id, hap_seq, &cigar)?;
         }
-        if this.haplotypes.len() < contigs.len() {
+        if this.haplotypes.len() < active_contigs.len() {
             log::warn!("    {} / {} haplotype-reference alignments are missing",
-                contigs.len() - this.haplotypes.len(), contigs.len());
+                active_contigs.len() - this.haplotypes.len(), active_contigs.len());
         }
         Ok(this)
     }
@@ -518,6 +530,7 @@ fn group_haplotypes(
     contigs: &ContigNames,
     ref_hap: &str,
     disc_haps: &DiscardedHaplotypes,
+    subset_samples: &HashSet<String>,
 ) -> crate::Result<(Vec<(String, Vec<Option<ContigId>>)>, ContigId)>
 {
     // First, regular contig name, with lazy *? specifier.
@@ -537,9 +550,11 @@ fn group_haplotypes(
                 log::warn!("Reference name {} has haplotype suffix ({}); will keep it in the VCF file",
                     ref_hap, hap.as_str());
             } else {
-                // Return from the inner function.
-                return Ok(());
+                return Ok(()); // Return from the `add` function.
             }
+        }
+        if !subset_samples.is_empty() && !subset_samples.contains(sample) {
+            return Ok(()); // Return from the `add` function.
         }
         let hap = opt_hap.map(|hap| hap.as_str().as_bytes()[1] - b'1').unwrap_or(0) as usize;
         let vec = map.entry(sample.to_string()).or_default();
@@ -577,6 +592,7 @@ pub(super) fn convert_to_vcf(
     region: Option<ReferenceRegion>,
     out_merged: &Path,
     out_separate: Option<&Path>,
+    subset_samples: &HashSet<String>,
 ) -> crate::Result<()>
 {
     if !disc_haps.all_identical() {
@@ -584,7 +600,10 @@ pub(super) fn convert_to_vcf(
     }
     let ref_hap = opt_ref_hap.or(region.as_ref().and_then(|region| region.ref_hap()))
         .ok_or_else(|| error!(InvalidInput, "Reference haplotype not found in the BED file and not provided with -r"))?;
-    let (groupped_haps, ref_id) = group_haplotypes(contig_set.contigs(), ref_hap, &disc_haps)?;
+    let (groupped_haps, ref_id) = group_haplotypes(contig_set.contigs(), ref_hap, &disc_haps, subset_samples)?;
+    if groupped_haps.is_empty() {
+        return Err(error!(RuntimeError, "Could not load any haplotypes (perhaps non remain after -s?)"));
+    }
     let ref_len = contig_set.contigs().get_len(ref_id);
     let (chrom, shift) = match region {
         Some(region) if region.len() != ref_len =>
@@ -595,7 +614,9 @@ pub(super) fn convert_to_vcf(
         None => (ref_hap.to_string(), 0),
     };
 
-    let vars = VarRanges::from_paf(paf_filename, &contig_set, ref_id)?;
+    let active_contigs: IntSet<ContigId> = groupped_haps.iter()
+        .flat_map(|(_, v)| v.iter().flatten()).copied().collect();
+    let vars = VarRanges::from_paf(paf_filename, &contig_set, ref_id, &active_contigs)?;
     let (unique_ranges, merged_ranges) = vars.get_ref_ranges();
 
     let header = var::create_vcf_header(&chrom, None, groupped_haps.iter().map(|(name, _)| name as &str));
@@ -638,7 +659,8 @@ pub(super) fn run(argv: &[String]) -> crate::Result<()> {
     let paf_filename = args.paf.as_ref().expect("PAF filename must be provided");
     convert_to_vcf(paf_filename, &contig_set, &disc_haps, args.ref_hap.as_ref().map(AsRef::as_ref), region,
         args.out_merged.as_ref().expect("Merged output VCF must be present"),
-        args.out_separate.as_ref().map(|fname| fname as &Path))?;
+        args.out_separate.as_ref().map(|fname| fname as &Path),
+        &args.samples)?;
 
     log::info!("Success! Total time: {}", ext::fmt::Duration(timer.elapsed()));
     Ok(())

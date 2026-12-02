@@ -40,12 +40,12 @@ impl<'a> RefSeq<'a> {
         subseq(&self.seq, start - self.shift, end - self.shift)
     }
 
-    /// Tries to get sequence. Returns None if out of bounds.
-    pub fn try_get(&self, start: u32, end: u32) -> Option<&[u8]> {
-        let start = start.checked_sub(self.shift)? as usize;
-        let end = (end - self.shift) as usize;
-        (end <= self.seq.len()).then(|| &self.seq[start..end])
-    }
+    // /// Tries to get sequence. Returns None if out of bounds.
+    // pub fn try_get(&self, start: u32, end: u32) -> Option<&[u8]> {
+    //     let start = start.checked_sub(self.shift)? as usize;
+    //     let end = (end - self.shift) as usize;
+    //     (end <= self.seq.len()).then(|| &self.seq[start..end])
+    // }
 
     #[inline]
     pub fn start(&self) -> u32 {
@@ -209,10 +209,10 @@ impl Variant {
         &mut self.genotype
     }
 
-    #[inline]
-    pub fn genotype(&self) -> &[GenotypeAllele] {
-        &self.genotype
-    }
+    // #[inline]
+    // pub fn genotype(&self) -> &[GenotypeAllele] {
+    //     &self.genotype
+    // }
 
     /// Returns an iterator over unwrapped allele indices.
     #[inline]

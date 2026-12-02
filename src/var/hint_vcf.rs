@@ -3,12 +3,12 @@ use std::{
     fmt::{self, Display, Formatter},
     cmp::{min, max, Reverse},
 };
-use smallvec::{smallvec, SmallVec};
+use smallvec::smallvec;
 use htslib::{
     bcf::{
         self,
         Read, IndexedReader,
-        record::{Record, Genotype, GenotypeAllele},
+        record::Record,
     },
 };
 use crate::{
