@@ -380,7 +380,7 @@ pub fn write_bam(
 ) -> htslib::errors::Result<()>
 {
     let (header, unique_ids) = create_bam_header(gt, &data.contigs, contig_to_tid, ref_region);
-    let shift = ref_region.map(ReferenceRegion::start).unwrap_or(0);
+    let shift = ref_region.map_or(0, ReferenceRegion::start);
     let header_view = Arc::new(bam::HeaderView::from_header(&header));
     let mut records = Vec::new();
 

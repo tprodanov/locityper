@@ -334,7 +334,7 @@ impl Variant {
             let allele_seq = &other.alleles[i];
             // [RUSTVER] Replace with Option::get_or_try_insert_with
             let j = *cache[i].get_or_insert_with(||
-                self.alleles[1..].iter().position(|s| allele_seq == s).map(|j| j as u32 + 1).unwrap_or(u32::MAX));
+                self.alleles[1..].iter().position(|s| allele_seq == s).map_or(u32::MAX, |j| j as u32 + 1));
             if j == u32::MAX { return false };
             buffer.push(j);
         }

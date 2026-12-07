@@ -8,7 +8,7 @@ use htslib::{
     bcf::{
         self,
         Read, IndexedReader,
-        record::Record,
+        record::{Record, GenotypeAllele},
     },
 };
 use crate::{
@@ -172,10 +172,12 @@ fn process_cluster(
     let mut effect_end = start;
     let mut haplotypes: SmallVec2<Vec<u8>> = smallvec![Vec::new(); ploidy];
     let mut genotype_qual = i32::MAX;
+    let mut all_ref = true;
 
     for variant in variants {
         if variant.homozygous_reference() { continue };
 
+        all_ref = false;
         let curr_start = variant.start();
         let curr_end = variant.end();
         if start == max_end {
@@ -218,6 +220,19 @@ fn process_cluster(
     if start != max_end && genotype_qual >= min_gq {
         extend_haplotypes(&mut haplotypes, &mut ends, max_end, ref_seq);
         blocks.push_variant(construct_variant(start, max_end, genotype_qual, ref_seq, &haplotypes));
+    } else if all_ref {
+        let mut end = start;
+        let mut genotype_qual = i32::MAX;
+        for var in variants {
+            end = end.max(var.end());
+            genotype_qual = genotype_qual.min(var.genotype_qual());
+        }
+        if genotype_qual >= min_gq {
+            let mut variant = Variant::new(start, end, ref_seq.get(start, end).to_vec());
+            variant.genotype_mut().resize(ploidy, GenotypeAllele::Phased(0));
+            variant.set_genotype_qual(genotype_qual);
+            blocks.push_variant(variant);
+        }
     }
 }
 
@@ -293,7 +308,7 @@ impl Cluster {
         ploidy: usize,
     ) {
         let Some(first_variant) = self.variants.first() else { return };
-        if (first_variant.start()) < ref_region.start() || self.last_end > ref_region.end() {
+        if first_variant.start() < ref_region.start() || self.last_end > ref_region.end() {
             self.reset();
             return;
         }

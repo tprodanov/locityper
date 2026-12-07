@@ -329,7 +329,7 @@ fn parse_loci(
                 Some(s) => {
                     let path = &Path::new(s);
                     // Join with parent directory, if any.
-                    Some(dirname.map(|d| d.join(path)).unwrap_or_else(|| path.to_path_buf()))
+                    Some(dirname.map_or_else(|| path.to_path_buf(), |d| d.join(path)))
                 },
             };
             if !require_seqs && opt_fasta.is_some() {

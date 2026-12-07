@@ -1223,7 +1223,7 @@ impl Cigar {
                 let qshift = qpos2 - qpos1;
                 let rshift = rpos2 - rpos1;
                 // There was both a deletion and an insertion after the last anchor.
-                if flag == 0b11 && max_gap.get().map(|m| qshift <= m && rshift <= m).unwrap_or(true) {
+                if flag == 0b11 && max_gap.get().map_or(true, |m| qshift <= m && rshift <= m) {
                     let new_cigar = lazy_new_cigar.get_or_insert_with(|| Cigar {
                         tuples: self.tuples[..i].to_vec(),
                         qlen: qpos1,
@@ -1254,7 +1254,7 @@ impl Cigar {
 
         let qshift = qpos2 - qpos1;
         let rshift = rpos2 - rpos1;
-        if flag == 0b11 && max_gap.get().map(|m| qshift <= m && rshift <= m).unwrap_or(true) {
+        if flag == 0b11 && max_gap.get().map_or(true, |m| qshift <= m && rshift <= m) {
             // There were >=2 gap operations in a row at the end of the cigar.
             let new_cigar = lazy_new_cigar.get_or_insert_with(|| Cigar {
                 tuples: self.tuples[..i].to_vec(),

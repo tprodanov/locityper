@@ -131,7 +131,7 @@ impl InputFiles {
             validate_param!(split.len() == 2 || ((flag == "p" || flag == "a") && split.len() == 3),
                 "Incorrect number of arguments in input line {:?}", trimmed_line);
             let filename1 = split[1];
-            validate_param!(prev_flag.as_ref().map(|val| val == flag).unwrap_or(true),
+            validate_param!(prev_flag.as_ref().map_or(true, |val| val == flag),
                 "All lines in the input list (-I) must contain the same flag ({} != {})", prev_flag.unwrap(), flag);
             match flag {
                 "s" => self.reads1.push(ext::sys::add_dir(dirname, filename1)),
@@ -186,8 +186,8 @@ impl InputFiles {
 
         if ref_required {
             validate_param!(self.reference.is_some(), "Reference file (-r) is not provided");
-        } else if self.alns.iter().any(|(filename, _idx)| filename.extension()
-                .map(|ext| ext == "cram" || ext == "CRAM").unwrap_or(false)) {
+        } else if self.alns.iter()
+                .any(|(filename, _idx)| filename.extension().map_or(false, |ext| ext == "cram" || ext == "CRAM")) {
             validate_param!(self.reference.is_some(), "Input CRAM file (-a) requires a reference file (-r)");
         }
 
@@ -791,7 +791,7 @@ impl MappingParams {
             technology: args.technology,
             min_mapq: args.min_mapq,
             subsampling: args.subsampling_rate,
-            bg_region: bg_region.map(Interval::to_string).unwrap_or_else(|| "None".to_owned()),
+            bg_region: bg_region.map_or_else(|| "None".to_string(), Interval::to_string),
         }
     }
 

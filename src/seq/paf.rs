@@ -257,8 +257,8 @@ pub fn prune_paf(
         if split.len() < 7 {
             return Err(error!(ParsingError, "Could not parse PAF line `{}`", line.trim()));
         }
-        let keep1 = contigs.try_get_id(&split[0]).map(|i| keep[i.ix()]).unwrap_or(false);
-        let keep2 = contigs.try_get_id(&split[5]).map(|i| keep[i.ix()]).unwrap_or(false);
+        let keep1 = contigs.try_get_id(&split[0]).map_or(false, |i| keep[i.ix()]);
+        let keep2 = contigs.try_get_id(&split[5]).map_or(false, |i| keep[i.ix()]);
         if keep1 && keep2 {
             writeln!(out_paf, "{}", line).map_err(add_path!(out_filename))?;
         }

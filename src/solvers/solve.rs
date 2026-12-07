@@ -921,7 +921,7 @@ fn solve_single_thread(
         describe_stage(Some(stage));
         let n_gts = predictions.ixs.len();
         let out_size = data.scheme.stages.get(stage.ix + 1).map(|next_stage| next_stage.in_size);
-        if !(data.assgn_params.dont_skip || out_size.map(|s| s < n_gts).unwrap_or(true)) {
+        if !(data.assgn_params.dont_skip || out_size.map_or(true, |s| s < n_gts)) {
             log::info!("    Skipping stage, not enough genotypes");
             continue;
         }
@@ -1117,7 +1117,7 @@ impl MainWorker {
             describe_stage(Some(stage));
             let n_gts = predictions.ixs.len();
             let out_size = data.scheme.stages.get(stage.ix + 1).map(|next_stage| next_stage.in_size);
-            if !(data.assgn_params.dont_skip || out_size.map(|s| s < n_gts).unwrap_or(true)) {
+            if !(data.assgn_params.dont_skip || out_size.map_or(true, |s| s < n_gts)) {
                 log::info!("    Skipping stage, not enough genotypes");
                 continue;
             }

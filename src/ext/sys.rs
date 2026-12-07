@@ -333,7 +333,7 @@ pub fn parent_unless_tty(path: &Path) -> Option<&Path> {
 
 /// Adds dirname at the start, if any.
 pub fn add_dir(dirname: Option<&Path>, filename: &str) -> PathBuf {
-    dirname.map(|d| d.join(Path::new(filename))).unwrap_or_else(|| PathBuf::from(filename))
+    dirname.map_or_else(|| PathBuf::from(filename), |d| d.join(Path::new(filename)))
 }
 
 /// Create directory, if it does not exist yet.

@@ -556,7 +556,7 @@ fn group_haplotypes(
         if !subset_samples.is_empty() && !subset_samples.contains(sample) {
             return Ok(()); // Return from the `add` function.
         }
-        let hap = opt_hap.map(|hap| hap.as_str().as_bytes()[1] - b'1').unwrap_or(0) as usize;
+        let hap = opt_hap.map_or(0, |hap| hap.as_str().as_bytes()[1] - b'1') as usize;
         let vec = map.entry(sample.to_string()).or_default();
         // If haplotype has .1 suffix, make vector length at least 2,
         // so that we have indication that the sample is diploid.

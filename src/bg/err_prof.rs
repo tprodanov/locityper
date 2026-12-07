@@ -162,7 +162,7 @@ impl ErrorProfile {
         let mut edit_distances = IntMap::<EditDist, u64>::default();
         for aln in alns {
             let aln = aln.borrow();
-            if !windows.map(|ws| ws.keep_window(aln.interval().middle())).unwrap_or(true) {
+            if !windows.map_or(true, |ws| ws.keep_window(aln.interval().middle())) {
                 continue;
             }
             let counts = op_counter.count(aln);

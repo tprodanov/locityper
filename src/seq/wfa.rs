@@ -288,7 +288,7 @@ impl Aligner {
             (true, true) => {
                 let subseq1 = subseq(seq1, i1, i2);
                 let subseq2 = subseq(seq2, j1, j2);
-                if max_gap.get().map(|m| jump1 > m || jump2 > m).unwrap_or(false) {
+                if max_gap.get().map_or(false, |m| jump1 > m || jump2 > m) {
                     self.penalties.align_simple(subseq1, subseq2, cigar)
                 } else if jump1 == jump2 && jump1 <= self.safe_mismatch_size {
                     let mut ndiff = 0;

@@ -594,7 +594,7 @@ impl Strategy for ParallelTransitiveStrategy {
         let dir_cigar = DirectedCigar::new(cigar.to_owned(), ref_id, query_id);
         if div <= params.transitive_div {
             let query_closest = &self.closest[query_id.ix()];
-            if query_closest.load().as_ref().map(|arc_tuple| div < arc_tuple.deref().2).unwrap_or(true) {
+            if query_closest.load().as_ref().map_or(true, |arc_tuple| div < arc_tuple.deref().2) {
                 // It is possible that there are two concurrent threads that check divergence and
                 // write after that. So, we could end up with suboptimal closest alignment.
                 // However, that should not happen too often and is not the end of the world.
@@ -662,7 +662,7 @@ fn process_pair<'a>(
     let mut opt_cigar = None::<Cigar>;
     let thresh_div = if against_contig[entry1.id.ix()] || against_contig[entry2.id.ix()]
         { params.against_div } else { params.thresh_div };
-    if opt_div.map(|(_, dv)| dv <= thresh_div).unwrap_or(true) {
+    if opt_div.map_or(true, |(_, dv)| dv <= thresh_div) {
         let (cigar, score, accelerated) = strategy.align(aligner, entry1, entry2, params)?;
         counts.aligned += 1;
         counts.accelerated += u32::from(accelerated);

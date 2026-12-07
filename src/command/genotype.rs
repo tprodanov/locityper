@@ -1018,7 +1018,7 @@ pub(super) fn recruit_to_targets(
         fastx::set_reference(bam_filename, &mut bam_reader, &in_files.reference, None)?;
         let contigs = Arc::new(ContigNames::from_bam_header("bam", bam_reader.header())?);
         let fetch_regions = get_targets(&contigs)?;
-        let is_paired_end = is_paired_end.map(Ok).unwrap_or_else(|| identify_pairedness(&mut bam_reader))?;
+        let is_paired_end = is_paired_end.map_or_else(|| identify_pairedness(&mut bam_reader), Ok)?;
 
         let reader = fastx::IndexedBamReader::new(bam_filename.to_path_buf(), bam_reader, fetch_regions)?;
         // Need a lot of if-elses to have compile-time optimizations based on input data and the number of targets :]
@@ -1371,7 +1371,6 @@ fn write_vcf(
         }
     }
 
-    log::debug!("Hint VCF is set? {}", hint_vcf.is_some());
     let hint_blocks = hint_vcf.as_mut()
         .map(|vcf| vcf.fetch_blocks(ref_region, ref_seq, usize::from(args.ploidy)))
         .transpose()
@@ -1379,7 +1378,6 @@ fn write_vcf(
             log::warn!("Could not load hint variants ({})", e.display());
             None
         }).unwrap_or_else(hint_vcf::VarBlocks::new_empty);
-    log::debug!("Blocks are empty? {}", hint_blocks.is_empty());
     let groupped_haps = [((), genotype.ids().iter().copied().map(Some).collect())];
     let (_, ref_ranges) = vars.get_ref_ranges();
     let mut variants = vars.generate_variants(ref_region.start(), &ref_ranges, ref_seq, contig_set, &groupped_haps)?;

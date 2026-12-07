@@ -446,8 +446,8 @@ impl ContigInfo {
     #[inline]
     pub fn neighb_info(&self, start: u32) -> (&NeighbInfo, f64) {
         let info = &self.mov_info[start.saturating_sub(self.left_padding) as usize];
-        let weight = self.kmers_weight_calc.as_ref().map(|calc| calc.get(info.uniq_kmer_frac)).unwrap_or(1.0)
-            * self.compl_weight_calc.as_ref().map(|calc| calc.get(info.complexity)).unwrap_or(1.0)
+        let weight = self.kmers_weight_calc.as_ref().map_or(1.0, |calc| calc.get(info.uniq_kmer_frac))
+            * self.compl_weight_calc.as_ref().map_or(1.0, |calc| calc.get(info.complexity))
             * info.explicit_weight;
         (info, weight)
     }
@@ -472,7 +472,7 @@ impl ContigInfo {
     /// Returns window range within the contig based on the read alignment range.
     fn get_shifted_window_ix(&self, shift: u32, middle: Option<u32>) -> u32 {
         match middle {
-            Some(middle) => self.window_getter.middle_window(middle).map(|w| w + shift).unwrap_or(BOUNDARY_WINDOW),
+            Some(middle) => self.window_getter.middle_window(middle).map_or(BOUNDARY_WINDOW, |w| w + shift),
             None => UNMAPPED_WINDOW,
         }
     }

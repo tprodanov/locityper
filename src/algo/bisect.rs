@@ -108,5 +108,5 @@ pub fn position_of<T>(
     lo: usize,
     hi: usize,
 ) -> usize {
-    a[lo..hi].iter().position(predicate).map(|i| lo + i).unwrap_or(hi)
+    a[lo..hi].iter().position(predicate).map_or(hi, |i| lo + i)
 }
