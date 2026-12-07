@@ -1371,20 +1371,22 @@ fn write_vcf(
         }
     }
 
-    let hint_blocks = hint_vcf.as_mut()
-        .map(|vcf| vcf.fetch_blocks(ref_region, ref_seq, usize::from(args.ploidy)))
-        .transpose()
-        .unwrap_or_else(|e| {
+    let fetched_blocks = hint_vcf.as_mut().map(|vcf| vcf.fetch_blocks(ref_region, ref_seq, usize::from(args.ploidy)));
+    let hint_blocks = match fetched_blocks {
+        Some(Ok(blocks)) => blocks,
+        Some(Err(e)) => {
             log::warn!("Could not load hint variants ({})", e.display());
-            None
-        }).unwrap_or_else(hint_vcf::VarBlocks::new_empty);
+            hint_vcf::VarBlocks::new_empty()
+        }
+        None => hint_vcf::VarBlocks::new_empty(),
+    };
     let groupped_haps = [((), genotype.ids().iter().copied().map(Some).collect())];
     let (_, ref_ranges) = vars.get_ref_ranges();
     let mut variants = vars.generate_variants(ref_region.start(), &ref_ranges, ref_seq, contig_set, &groupped_haps)?;
 
     let (sample, chrom_len): (String, Option<u32>) = hint_vcf.as_ref()
-        .map(|vcf| (vcf.sample().to_string(), vcf.get_chrom_len(ref_region.chrom())))
-        .unwrap_or_else(|| ("SAMPLE".to_string(), None));
+        .map_or_else(|| ("SAMPLE".to_string(), None),
+            |vcf| (vcf.sample().to_string(), vcf.get_chrom_len(ref_region.chrom())));
     let mut header = var::create_vcf_header(ref_region.chrom(), chrom_len, std::iter::once(&sample as &str));
     if !hint_blocks.is_empty() {
         variants = hint_vcf::combine(&variants, &hint_blocks, ref_region, ref_seq, usize::from(args.ploidy),
